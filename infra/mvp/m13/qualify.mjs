@@ -10,6 +10,7 @@ import { randomBytes } from "node:crypto";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { CLOUD_SQL_CLIENT_ROLE } from "../database/cloud-sql.mjs";
 import { setTimeout as delay } from "node:timers/promises";
 
 const { AbortSignal, URL } = globalThis;
@@ -139,7 +140,7 @@ export function evaluateReleaseBindings(bindings) {
       runtimes.length > 0 &&
       runtimes.every(
         (b) =>
-          b === "project:roles/cloudsql.client" ||
+          b === `project:${CLOUD_SQL_CLIENT_ROLE}` ||
           b === "secret:roles/secretmanager.secretAccessor",
       ),
     candidatesInvokedByGatewayAndWorkerOnly:

@@ -1,5 +1,10 @@
 import { cloudRunInvocationToken } from "./cloud-run.js";
 import { metadataAccessToken } from "./source-storage.js";
+import type {
+  ConditionedProjectGrant,
+  DatabaseProvider,
+  ProjectIamWriter,
+} from "./database-provider.js";
 import {
   CANDIDATE_LABELS,
   type AppIdentityAdmin,
@@ -30,8 +35,11 @@ export interface GoogleReleaseProviderOptions {
   readonly projectNumber: string;
   /** The platform resource prefix: only candidates labelled with it are listed. */
   readonly prefix: string;
-  /** The shared Cloud SQL instance name: runtimes may use the connector for it only. */
-  readonly sqlInstance?: string;
+  /**
+   * The database provider (PD2): authorizes app runtimes at the connector level (the Cloud SQL
+   * adapter: the client role conditioned on the shared instance; Neon: nothing).
+   */
+  readonly database?: Pick<DatabaseProvider, "authorizeRuntime">;
   /** The deployment worker service (the wake route): app invokers get `run.invoker` on it. */
   readonly wakeService?: string;
   /** `INGRESS_TRAFFIC_INTERNAL_ONLY` when the gateway reaches apps over the VPC (M05). */
@@ -64,7 +72,7 @@ const strings = (value: unknown): Record<string, string> =>
  * provisioning (`AppIdentityAdmin`) runs with an identity-admin credential at reservation.
  */
 export class GoogleReleaseProvider
-  implements CandidateProvider, AppIdentityProvider, AppIdentityAdmin
+  implements CandidateProvider, AppIdentityProvider, AppIdentityAdmin, ProjectIamWriter
 {
   private readonly fetcher: typeof fetch;
   private readonly token: () => Promise<string>;
@@ -204,12 +212,8 @@ export class GoogleReleaseProvider
           timeout: "60s",
           maxInstanceRequestConcurrency: 4,
           scaling: { minInstanceCount: 0, maxInstanceCount: spec.maxInstances },
-          ...(spec.cloudSqlConnection
-            ? {
-                volumes: [
-                  { name: "cloudsql", cloudSqlInstance: { instances: [spec.cloudSqlConnection] } },
-                ],
-              }
+          ...(spec.databaseAttachment
+            ? { volumes: spec.databaseAttachment.volumes.map((volume) => ({ ...volume })) }
             : {}),
           containers: [
             {
@@ -228,8 +232,12 @@ export class GoogleReleaseProvider
                   : { name: variable.name, value: variable.value ?? "" },
               ),
               resources: { limits: { cpu: "1", memory: "512Mi" }, cpuIdle: true },
-              ...(spec.cloudSqlConnection
-                ? { volumeMounts: [{ name: "cloudsql", mountPath: "/cloudsql" }] }
+              ...(spec.databaseAttachment
+                ? {
+                    volumeMounts: spec.databaseAttachment.volumeMounts.map((mount) => ({
+                      ...mount,
+                    })),
+                  }
                 : {}),
             },
           ],
@@ -353,19 +361,28 @@ export class GoogleReleaseProvider
     // IAM is eventually consistent: use the account from the next step on.
     return "pending";
   }
-  /**
-   * Adds the runtime to the project's `roles/cloudsql.client` binding **conditioned on the one
-   * shared instance** (review note 1), with an etag-guarded read-modify-write at policy version 3;
-   * a concurrent change fails this step and the next one retries. The controller's own project
-   * IAM grant is conditioned to modify this role only. Each app adds one member: a project allow
-   * policy holds at most 1,500 principals, which bounds apps per project (RELEASES).
-   */
+  /** Delegates to the database provider (PD2); unconfigured is an error, never a silent pass. */
   public async ensureDatabaseClient(email: string, signal: AbortSignal): Promise<void> {
-    if (!this.options.sqlInstance) throw new ReleaseProviderError("SQL instance not configured");
+    if (!this.options.database) throw new ReleaseProviderError("Database provider not configured");
+    await this.options.database.authorizeRuntime(email, this, signal);
+  }
+  /**
+   * Adds `member` to the project binding of `role` **with exactly this condition** (review note
+   * 1), with an etag-guarded read-modify-write at policy version 3; a concurrent change fails
+   * this step and the next one retries. An unconditional or differently conditioned binding is
+   * never extended. The controller's own project IAM grant is conditioned to modify the database
+   * provider's role only. Each app adds one member: a project allow policy holds at most 1,500
+   * principals, which bounds apps per project (RELEASES).
+   */
+  public async addConditionedProjectMember(
+    grant: ConditionedProjectGrant,
+    signal: AbortSignal,
+  ): Promise<void> {
     const resource = `https://cloudresourcemanager.googleapis.com/v1/projects/${this.options.project}`;
-    const member = `serviceAccount:${email}`;
-    const role = "roles/cloudsql.client";
-    const expression = `resource.name == "projects/${this.options.project}/instances/${this.options.sqlInstance}"`;
+    const { member, role } = grant;
+    const { expression, title } = grant.condition;
+    if (!expression.trim() || !role.startsWith("roles/"))
+      throw new ReleaseProviderError("Conditioned project grant required");
     const { body: policy } = await this.ok(
       `${resource}:getIamPolicy`,
       "POST",
@@ -391,7 +408,7 @@ export class GoogleReleaseProvider
           {
             role,
             members: [member],
-            condition: { title: "embody app runtimes: shared instance only", expression },
+            condition: { title, expression },
           },
         ];
     await this.ok(

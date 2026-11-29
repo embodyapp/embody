@@ -1,5 +1,12 @@
 import { describe, expect, it } from "vitest";
-import { GoogleReleaseProvider, ReleaseProviderError, cloudRunHealthProbe } from "../src/index.js";
+import {
+  GoogleReleaseProvider,
+  ReleaseProviderError,
+  cloudRunHealthProbe,
+  cloudSqlAttachment,
+  cloudSqlDatabase,
+  neonDatabase,
+} from "../src/index.js";
 
 type Call = { url: string; method: string; body: unknown; auth: string | null };
 function fakeFetch(answer: (call: Call) => { status: number; body?: unknown }) {
@@ -42,7 +49,7 @@ const spec = {
     { name: "DATABASE_URL", secret: { secret: "emb-a1-db", version: "latest" } },
   ],
   maxInstances: 3,
-  cloudSqlConnection: "embody-cloud:us-central1:embody",
+  databaseAttachment: cloudSqlAttachment("embody-cloud:us-central1:embody"),
 };
 
 describe("M13 Google Cloud release adapter request shapes", () => {
@@ -78,6 +85,20 @@ describe("M13 Google Cloud release adapter request shapes", () => {
         signal,
       ),
     ).rejects.toBeInstanceOf(ReleaseProviderError);
+  });
+
+  it("attaches nothing for a TLS provider (Neon): no volumes, no mounts", async () => {
+    const { calls, fetcher } = fakeFetch(() => ({ status: 409 }));
+    const neon = neonDatabase({ host: "ep-cool-river-123456.us-east-2.aws.neon.tech" });
+    const attachment = neon.runtimeAttachment();
+    expect(attachment).toBeUndefined();
+    const { databaseAttachment, ...plain } = spec;
+    expect(databaseAttachment.volumes).toHaveLength(1);
+    await new GoogleReleaseProvider(options(fetcher)).create(plain, signal);
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any -- request body under inspection
+    const body = calls[0]!.body as Record<string, any>;
+    expect(body["template"]).not.toHaveProperty("volumes");
+    expect(body["template"]["containers"][0]).not.toHaveProperty("volumeMounts");
   });
 
   it("reads readiness from provider conditions and only reports the deterministic endpoint", () => {
@@ -204,7 +225,10 @@ describe("M13 Google Cloud release adapter request shapes", () => {
       policy = (call.body as { policy: Record<string, unknown> }).policy;
       return { status: 200, body: policy };
     });
-    const provider = new GoogleReleaseProvider({ ...options(fetcher), sqlInstance: "embody" });
+    const provider = new GoogleReleaseProvider({
+      ...options(fetcher),
+      database: cloudSqlDatabase({ connection: "embody-cloud:us-central1:embody" }),
+    });
     const email = "emb-a1@embody-cloud.iam.gserviceaccount.com";
     await provider.ensureDatabaseClient(email, signal);
     await provider.ensureDatabaseClient(email, signal);
@@ -227,6 +251,30 @@ describe("M13 Google Cloud release adapter request shapes", () => {
         },
       },
     ]);
+  });
+
+  it("authorizes runtimes through the database provider only: Neon needs no IAM, none is an error", async () => {
+    const { calls, fetcher } = fakeFetch(() => ({ status: 200, body: {} }));
+    const email = "emb-a1@embody-cloud.iam.gserviceaccount.com";
+    await new GoogleReleaseProvider({
+      ...options(fetcher),
+      database: neonDatabase({ host: "ep-cool-river-123456.us-east-2.aws.neon.tech" }),
+    }).ensureDatabaseClient(email, signal);
+    expect(calls).toHaveLength(0);
+    await expect(
+      new GoogleReleaseProvider(options(fetcher)).ensureDatabaseClient(email, signal),
+    ).rejects.toBeInstanceOf(ReleaseProviderError);
+    await expect(
+      new GoogleReleaseProvider(options(fetcher)).addConditionedProjectMember(
+        {
+          role: "roles/cloudsql.client",
+          member: `serviceAccount:${email}`,
+          condition: { title: "t", expression: " " },
+        },
+        signal,
+      ),
+    ).rejects.toBeInstanceOf(ReleaseProviderError);
+    expect(calls).toHaveLength(0);
   });
 
   it("lists every page of services (review B2) and keeps only this platform's candidates", async () => {

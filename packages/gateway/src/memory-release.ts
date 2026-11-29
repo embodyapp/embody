@@ -10,10 +10,14 @@ import type {
   MigrationPolicyEntry,
   WorkflowVersionInUse,
 } from "./release-stages.js";
+import { postgresDatabase } from "./database-provider.js";
+
+/** Memory fakes keep a socket-form runtime URL (as hosted apps receive one). */
+const MEMORY_RUNTIME = postgresDatabase({ runtimeHost: "/run/postgresql" });
 
 /**
  * In-memory M13 providers for tests and local development, modelling the Cloud Run, IAM, Secret
- * Manager and Cloud SQL behaviour the release stages rely on: creation is asynchronous (a
+ * Manager and database-provider behaviour the release stages rely on: creation is asynchronous (a
  * candidate is `pending` for `readyAfterGets` reads), names are unique, invoker bindings are
  * replaced exactly, and nothing is authoritative except what was created. Not durable.
  */
@@ -210,7 +214,7 @@ export class MemoryAppDatabase implements AppDatabase {
     return work();
   }
   public runtimeUrl(names: AppResourceNames, password: string): string {
-    return `postgresql://${names.runtimeRole}:${password}@localhost/${names.database}?host=%2Fcloudsql%2Ffixture`;
+    return MEMORY_RUNTIME.runtimeUrl(names.database, names.runtimeRole, password);
   }
   public appliedMigrations(names: AppResourceNames): Promise<readonly number[]> {
     return Promise.resolve([...this.db(names).applied]);

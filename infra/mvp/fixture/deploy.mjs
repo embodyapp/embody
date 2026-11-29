@@ -7,6 +7,12 @@ import { Kernel } from "../../../packages/core/dist/index.js";
 import { PostgresStorage } from "../../../packages/storage/dist/index.js";
 import { fixtureApp } from "./app.mjs";
 import { assertImageSource, immutableLeaf, servingInventory } from "./inventory.mjs";
+import {
+  CLOUD_SQL_CLIENT_ROLE,
+  cloudSqlConnection,
+  cloudSqlVolumeMounts,
+  cloudSqlVolumes,
+} from "../database/cloud-sql.mjs";
 const { fetch, AbortSignal } = globalThis;
 let stage = "admission";
 async function main() {
@@ -28,7 +34,7 @@ async function main() {
     !/^[a-f0-9]{40}$/.test(candidateSha ?? "")
   )
     throw new Error("Immutable image/source required");
-  const connection = `${project}:${region}:${prefix}-postgres`,
+  const connection = cloudSqlConnection(project, region, `${prefix}-postgres`),
     gatewayEmail = `${prefix}-gateway@${project}.iam.gserviceaccount.com`;
   const projectUrl = `https://cloudresourcemanager.googleapis.com/v1/projects/${project}`;
   const policy = await api(`${projectUrl}:getIamPolicy`, "POST", {
@@ -40,13 +46,13 @@ async function main() {
   );
   policy.bindings = policy.bindings
     .map((binding) =>
-      binding.role === "roles/cloudsql.client"
+      binding.role === CLOUD_SQL_CLIENT_ROLE
         ? { ...binding, members: binding.members.filter((member) => !members.includes(member)) }
         : binding,
     )
     .filter((binding) => binding.members.length);
   policy.bindings.push({
-    role: "roles/cloudsql.client",
+    role: CLOUD_SQL_CLIENT_ROLE,
     members,
     condition: {
       title: "m05-only-instance",
@@ -151,11 +157,11 @@ async function main() {
       scaling: { minInstanceCount: phase === "initial" ? 0 : 1, maxInstanceCount: 1 },
       maxInstanceRequestConcurrency: 4,
       timeout: "120s",
-      volumes: [{ name: "cloudsql", cloudSqlInstance: { instances: [connection] } }],
+      volumes: cloudSqlVolumes(connection),
       containers: [
         {
           image,
-          volumeMounts: [{ name: "cloudsql", mountPath: "/cloudsql" }],
+          volumeMounts: cloudSqlVolumeMounts(),
           resources: { limits: { cpu: "1", memory: "512Mi" }, cpuIdle: true },
           ports: [{ containerPort: 8080 }],
           env: env(phase),

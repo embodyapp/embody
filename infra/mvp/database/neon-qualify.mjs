@@ -1,0 +1,344 @@
+// PD2 live qualification of the Neon adapter (docs/mvp/DATABASE.md). Runs from the operator's
+// machine against a DEDICATED Neon project the owner created; never against customer data.
+//
+//   node infra/mvp/database/neon-qualify.mjs [--cold=N]
+//
+// Reads the project owner's direct connection string from a mode-0600 env file
+// (`EMBODY_NEON_ENV_FILE`, default ~/.config/embody/neon-p2.env, key NEON_DIRECT_URL) and never
+// prints it. It creates the M03 fixture roles/databases plus the M13 provisioner role with fresh
+// random passwords (kept in memory only), then runs, with zero skips required:
+//   1. direct endpoint: storage/RLS/role suite (test:postgres), gateway-store suite and the M13
+//      per-app database/role/migration suite (release.postgres) through the Neon adapter;
+//   2. pooled endpoint for runtimes (migrations stay direct): storage and gateway-store again;
+// then samples warm connection latency (direct and pooled) and N cold-start connections (the
+// compute suspends after ~5 minutes idle; a cold start is evidenced by `pg_postmaster_start_time`).
+// Everything it created is dropped in `finally`, and an empty inventory is verified.
+import { spawn } from "node:child_process";
+import { randomBytes } from "node:crypto";
+import { mkdir, readFile, stat } from "node:fs/promises";
+import { homedir } from "node:os";
+import { join } from "node:path";
+import { connect as tcp } from "node:net";
+import { performance } from "node:perf_hooks";
+import { setTimeout as delay } from "node:timers/promises";
+import { createRequire } from "node:module";
+import { pathToFileURL, URL } from "node:url";
+import {
+  bootstrapStatements,
+  latencySummary,
+  percentile,
+  releaseStatements,
+  schemaStatements,
+  SQL_LIMITS,
+} from "../m09/sql.mjs";
+import { redact } from "../../../scripts/verification.mjs";
+
+const ROOT = new URL("../../../", import.meta.url).pathname;
+const ROLES = [
+  "embody_migrator",
+  "embody_runtime",
+  "embody_other",
+  "embody_platform_migrator",
+  "embody_platform_runtime",
+];
+const PROVISIONER = "embody_provisioner";
+
+export async function ownerUrl(env = process.env) {
+  const file = env.EMBODY_NEON_ENV_FILE ?? join(homedir(), ".config/embody/neon-p2.env");
+  const info = await stat(file);
+  if (info.mode & 0o077)
+    throw new Error("Neon env file must not be readable by others (chmod 600)");
+  const values = Object.fromEntries(
+    (await readFile(file, "utf8"))
+      .split("\n")
+      .map((line) => line.trim())
+      .filter((line) => line && !line.startsWith("#") && line.includes("="))
+      .map((line) => [
+        line.slice(0, line.indexOf("=")).trim(),
+        line
+          .slice(line.indexOf("=") + 1)
+          .trim()
+          .replace(/^['"]|['"]$/g, ""),
+      ]),
+  );
+  if (!values.NEON_DIRECT_URL) throw new Error("NEON_DIRECT_URL missing from the Neon env file");
+  return values.NEON_DIRECT_URL;
+}
+
+function run(program, args, env) {
+  return new Promise((resolve) => {
+    // Child output is redacted again here (fixture URLs and passwords), whatever the child does.
+    const child = spawn(program, args, { cwd: ROOT, env, stdio: ["ignore", "pipe", "pipe"] });
+    child.stdout.on("data", (chunk) => process.stdout.write(redact(chunk, env)));
+    child.stderr.on("data", (chunk) => process.stderr.write(redact(chunk, env)));
+    child.on("close", (code) => resolve(code ?? 1));
+    child.on("error", () => resolve(1));
+  });
+}
+async function gate(directory, name) {
+  try {
+    const report = JSON.parse(await readFile(join(directory, `${name}.json`), "utf8"));
+    return {
+      status: report.status,
+      counts: report.counts,
+      postgresVersion: report.postgresVersion ?? null,
+    };
+  } catch {
+    return { status: "missing", counts: null };
+  }
+}
+async function vitestCounts(file) {
+  try {
+    const report = JSON.parse(await readFile(file, "utf8"));
+    const counts = { passed: 0, failed: 0, skipped: 0 };
+    for (const suite of report.testResults ?? [])
+      for (const test of suite.assertionResults ?? [])
+        counts[
+          test.status === "passed" ? "passed" : test.status === "failed" ? "failed" : "skipped"
+        ]++;
+    return counts;
+  } catch {
+    return null;
+  }
+}
+
+export async function qualifyNeon({ cold = 0, evidenceDir } = {}) {
+  const gateway = await import("../../../packages/gateway/dist/index.js");
+  const { Client } = createRequire(new URL("packages/storage/package.json", pathToFileURL(ROOT)))(
+    "pg",
+  );
+  const owner = new URL(await ownerUrl());
+  const { direct, pooled } = gateway.neonEndpoints(owner.hostname);
+  const endpointId = direct.split(".")[0];
+  const neon = gateway.neonDatabase({ host: direct });
+  const maintenance = owner.pathname.slice(1) || "neondb";
+  const ownerDirect = neon.connectionUrl(owner.href, "migration");
+  const passwords = Object.fromEntries(
+    [...ROLES, PROVISIONER].map((role) => [role, randomBytes(24).toString("base64url")]),
+  );
+  const url = (role, database, use = "migration") =>
+    neon.connectionUrl(
+      `postgresql://${role}:${encodeURIComponent(passwords[role])}@${direct}/${database}`,
+      use,
+    );
+  const asOwner = async (database, work) => {
+    const target = new URL(ownerDirect);
+    target.pathname = `/${database}`;
+    const client = new Client({ connectionString: target.href, connectionTimeoutMillis: 30_000 });
+    await client.connect();
+    try {
+      return await work(client);
+    } finally {
+      await client.end().catch(() => undefined);
+    }
+  };
+  const inventory = () =>
+    asOwner(maintenance, async (client) => ({
+      databases: (
+        await client.query(
+          "SELECT datname FROM pg_database WHERE datname LIKE 'embody%' ORDER BY 1",
+        )
+      ).rows.map((r) => r.datname),
+      roles: (
+        await client.query("SELECT rolname FROM pg_roles WHERE rolname LIKE 'embody%' ORDER BY 1")
+      ).rows.map((r) => r.rolname),
+    }));
+  const teardown = async () => {
+    const { databases, roles } = await inventory();
+    await asOwner(maintenance, async (client) => {
+      for (const database of databases)
+        await client.query(
+          `DROP DATABASE IF EXISTS "${database.replaceAll('"', '""')}" WITH (FORCE)`,
+        );
+      for (const role of roles) {
+        // Shared-catalog leftovers (memberships, role settings) go with the role itself.
+        await client.query(`DROP OWNED BY "${role.replaceAll('"', '""')}"`).catch(() => undefined);
+        await client.query(`DROP ROLE IF EXISTS "${role.replaceAll('"', '""')}"`);
+      }
+    });
+    return inventory();
+  };
+
+  const results = { endpoint: endpointId, region: direct.split(".").slice(1, -2).join(".") };
+  const evidence = evidenceDir ?? join(ROOT, ".artifacts/neon");
+  try {
+    results.ownerRole = await asOwner(maintenance, async (client) => ({
+      ...(
+        await client.query(
+          "SELECT rolcreaterole, rolcreatedb, rolbypassrls, rolsuper FROM pg_roles WHERE rolname = current_user",
+        )
+      ).rows[0],
+      serverVersionNum: Number(
+        (await client.query("SELECT current_setting('server_version_num') AS v")).rows[0].v,
+      ),
+    }));
+    results.leftoversAtStart = await teardown();
+    // Fixture: the M03 layout (as on Cloud SQL in M09) without connection limits while suites
+    // run, plus the M13 provisioner (CREATEDB CREATEROLE, no BYPASSRLS, no data access).
+    await asOwner(maintenance, async (client) => {
+      for (const statement of bootstrapStatements(passwords, {
+        ...SQL_LIMITS,
+        runtimeConnectionLimit: -1,
+        migratorConnectionLimit: -1,
+      }))
+        await client.query(statement);
+      await client.query(
+        `CREATE ROLE ${PROVISIONER} LOGIN PASSWORD '${passwords[PROVISIONER]}' NOSUPERUSER CREATEDB CREATEROLE NOINHERIT NOBYPASSRLS`,
+      );
+    });
+    for (const [database, statements] of Object.entries(schemaStatements()))
+      await asOwner(database, async (client) => {
+        for (const statement of statements) await client.query(statement);
+      });
+    await asOwner(maintenance, async (client) => {
+      for (const statement of releaseStatements()) await client.query(statement);
+    });
+
+    const base = {
+      ...process.env,
+      EMBODY_POSTGRES_PROVIDER: "neon",
+      EMBODY_POSTGRES_PROVIDER_INSTANCE: endpointId,
+      EMBODY_DATABASE_PROVIDER: "neon",
+      EMBODY_NEON_HOST: direct,
+      // Every pg connection (fixtures building URLs from a host only) negotiates verified TLS.
+      PGSSLMODE: "verify-full",
+      EMBODY_POSTGRES_MIGRATION_URL: url("embody_migrator", "embody_test"),
+      EMBODY_POSTGRES_OTHER_URL: url("embody_other", "embody_other"),
+      EMBODY_PLATFORM_MIGRATION_URL: url("embody_platform_migrator", "embody_platform"),
+      EMBODY_PROVISIONER_URL: url(PROVISIONER, maintenance),
+    };
+    delete base.EMBODY_POSTGRES_TEST_CONTAINER;
+    delete base.EMBODY_NEON_ENV_FILE;
+    const modes = {
+      direct: {
+        EMBODY_POSTGRES_URL: url("embody_runtime", "embody_test"),
+        EMBODY_PLATFORM_URL: url("embody_platform_runtime", "embody_platform"),
+        EMBODY_NEON_POOLED: "false",
+      },
+      pooled: {
+        EMBODY_POSTGRES_URL: url("embody_runtime", "embody_test", "runtime"),
+        EMBODY_PLATFORM_URL: url("embody_platform_runtime", "embody_platform", "runtime"),
+        EMBODY_POSTGRES_HOST_ALIASES: `${pooled}=${direct}`,
+        EMBODY_NEON_POOLED: "true",
+      },
+    };
+    for (const [mode, extra] of Object.entries(modes)) {
+      const directory = join(evidence, mode);
+      await mkdir(directory, { recursive: true });
+      const env = { ...base, ...extra, EMBODY_TEST_EVIDENCE_DIR: directory };
+      const storage = await run(process.execPath, ["scripts/test-postgres.mjs"], env);
+      const store = await run(process.execPath, ["scripts/test-gateway-store.mjs"], env);
+      results[mode] = {
+        storage: { exit: storage, ...(await gate(directory, "postgres")) },
+        gatewayStore: { exit: store, ...(await gate(directory, "gateway-store")) },
+      };
+      if (mode === "direct") {
+        // M13 per-app databases, roles, credentials and migrations through the Neon adapter
+        // (provisioning on the direct endpoint, app runtimes on the pooled one).
+        const report = join(directory, "release.json");
+        const exit = await run(
+          "pnpm",
+          [
+            "--filter",
+            "@embody/gateway",
+            "exec",
+            "vitest",
+            "run",
+            "test/release.postgres.test.ts",
+            "--reporter=default",
+            "--reporter=json",
+            `--outputFile=${report}`,
+          ],
+          { ...env, EMBODY_NEON_POOLED: "true", EMBODY_PLATFORM_REQUIRED: "true" },
+        );
+        results[mode].appDatabases = { exit, counts: await vitestCounts(report) };
+      }
+    }
+
+    // Latency from the operator (record where it was measured: not in-region).
+    const sample = async (connectionString) => {
+      const started = performance.now();
+      const client = new Client({ connectionString, connectionTimeoutMillis: 30_000 });
+      try {
+        await client.connect();
+        const row = (
+          await client.query(
+            "SELECT now() - pg_postmaster_start_time() AS up, extract(epoch FROM now() - pg_postmaster_start_time())::float AS s",
+          )
+        ).rows[0];
+        return { ms: performance.now() - started, uptimeS: row.s };
+      } finally {
+        await client.end().catch(() => undefined);
+      }
+    };
+    const rtt = [];
+    for (let index = 0; index < 10; index++) {
+      const started = performance.now();
+      await new Promise((resolve, reject) => {
+        const socket = tcp({ host: direct, port: 5432 }, () => {
+          socket.end();
+          resolve();
+        });
+        socket.on("error", reject);
+      });
+      rtt.push(performance.now() - started);
+    }
+    results.tcpRttMs = {
+      p50: Math.round(percentile(rtt, 50)),
+      p95: Math.round(percentile(rtt, 95)),
+    };
+    for (const [mode, use] of [
+      ["direct", "migration"],
+      ["pooled", "runtime"],
+    ]) {
+      const samples = [];
+      for (let index = 0; index < 20; index++)
+        samples.push((await sample(url("embody_runtime", "embody_test", use))).ms);
+      results[`warm-${mode}`] = latencySummary(samples);
+    }
+    results.cold = [];
+    for (let index = 0; index < cold; index++) {
+      // Free-tier computes suspend after 5 minutes without connections.
+      await delay(6 * 60_000);
+      const cold = await sample(url("embody_runtime", "embody_test", "runtime"));
+      results.cold.push({
+        ms: Math.round(cold.ms),
+        computeUptimeS: Math.round(cold.uptimeS),
+        coldStart: cold.uptimeS < 60,
+      });
+    }
+  } finally {
+    results.inventoryAfterTeardown = await teardown().catch(() => ({ error: "teardown failed" }));
+  }
+  const ok = (gateResult) =>
+    gateResult?.exit === 0 && gateResult?.status === "passed" && gateResult?.counts?.skipped === 0;
+  results.pass =
+    ok(results.direct?.storage) &&
+    ok(results.direct?.gatewayStore) &&
+    results.direct?.appDatabases?.exit === 0 &&
+    results.direct?.appDatabases?.counts?.skipped === 0 &&
+    ok(results.pooled?.storage) &&
+    ok(results.pooled?.gatewayStore) &&
+    results.inventoryAfterTeardown?.databases?.length === 0 &&
+    results.inventoryAfterTeardown?.roles?.length === 0;
+  return results;
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  const cold = Number(/^--cold=(\d+)$/.exec(process.argv[2] ?? "")?.[1] ?? 0);
+  qualifyNeon({ cold })
+    .then((report) => {
+      console.log(JSON.stringify({ message: "embody.pd2.neonQualification", ...report }, null, 2));
+      if (!report.pass) process.exitCode = 1;
+    })
+    .catch((error) => {
+      // Messages from pg never include passwords; URLs are never thrown by this script.
+      console.log(
+        JSON.stringify({
+          message: "embody.pd2.neonQualification",
+          error: error?.code ?? error?.message?.replace(/postgres(?:ql)?:\/\/\S+/g, "[REDACTED]"),
+        }),
+      );
+      process.exitCode = 1;
+    });
+}

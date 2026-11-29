@@ -1,4 +1,5 @@
 import { Client } from "pg";
+import { postgresDatabase, type DatabaseProvider } from "./database-provider.js";
 import {
   migrationRefusal,
   type AppDatabase,
@@ -8,8 +9,9 @@ import {
 } from "./release-stages.js";
 
 /**
- * M13 per-app database on the shared PostgreSQL instance (MD05: one Cloud SQL instance, one
- * database and least-privilege roles per app). The controller connects as a **provisioner** role
+ * M13 per-app database on the shared PostgreSQL instance (MD05: one shared instance, one
+ * database and least-privilege roles per app), on any `DatabaseProvider` adapter (PD2): only
+ * standard PostgreSQL 16 SQL runs here. The controller connects as a **provisioner** role
  * with `CREATEDB` and `CREATEROLE` and nothing else (no superuser, no `BYPASSRLS`): it creates the
  * app's owner role (no login; owns the schema; migrations run as it through `SET ROLE`) and its
  * runtime role (login, `CONNECTION LIMIT`, DML and the storage runtime functions only), and runs
@@ -20,13 +22,18 @@ export interface MigrationStep extends MigrationPolicyEntry {
   readonly postgres: string;
 }
 export interface PostgresAppDatabaseOptions {
-  /** Provisioner connection to the instance's maintenance database (`postgres`). */
-  readonly provisionerUrl: string;
   /**
-   * Where the runtime connects: a Cloud SQL socket directory (`/cloudsql/<connection>`) or
-   * `host:port` for local fixtures.
+   * Provisioner connection to the instance's maintenance database (`postgres`); the provider
+   * adapts it to its direct (session) endpoint.
    */
-  readonly runtimeHost: string;
+  readonly provisionerUrl: string;
+  /** The database provider: the runtime URL and the provisioner's endpoint (PD2). */
+  readonly provider?: Pick<DatabaseProvider, "connectionUrl" | "runtimeUrl">;
+  /**
+   * Shorthand for `provider: postgresDatabase({ runtimeHost })`: `host:port` or a socket
+   * directory where runtimes reach a directly reachable server (local fixtures).
+   */
+  readonly runtimeHost?: string;
   readonly migrations: readonly MigrationStep[];
   /** Function signatures the runtime may execute (`STORAGE_RUNTIME_FUNCTIONS`). */
   readonly runtimeFunctions: readonly string[];
@@ -53,7 +60,11 @@ const MARKER = "embody-secret-version:";
 export class PostgresAppDatabase implements AppDatabase {
   private readonly statementTimeoutMs: number;
   private readonly lockTimeoutMs: number;
+  private readonly provider: Pick<DatabaseProvider, "connectionUrl" | "runtimeUrl">;
   public constructor(private readonly options: PostgresAppDatabaseOptions) {
+    if (!options.provider && !options.runtimeHost)
+      throw new TypeError("A database provider or runtime host is required");
+    this.provider = options.provider ?? postgresDatabase({ runtimeHost: options.runtimeHost! });
     this.statementTimeoutMs = options.statementTimeoutMs ?? 30_000;
     this.lockTimeoutMs = options.lockTimeoutMs ?? 5_000;
   }
@@ -62,7 +73,7 @@ export class PostgresAppDatabase implements AppDatabase {
     database: string | null,
     work: (client: Client) => Promise<T>,
   ): Promise<T> {
-    const url = new URL(this.options.provisionerUrl);
+    const url = new URL(this.provider.connectionUrl(this.options.provisionerUrl, "migration"));
     if (database !== null) url.pathname = `/${database}`;
     const client = new Client({
       connectionString: url.toString(),
@@ -180,14 +191,7 @@ export class PostgresAppDatabase implements AppDatabase {
     });
   }
   public runtimeUrl(names: AppResourceNames, password: string): string {
-    const user = encodeURIComponent(names.runtimeRole);
-    const secret = encodeURIComponent(password);
-    const host = this.options.runtimeHost;
-    return host.startsWith("/")
-      ? // A URL needs a host (the hosted app validates it): `localhost` names the socket directory
-        // given by `host`, which the driver uses instead (as the M12 worker's URL does).
-        `postgresql://${user}:${secret}@localhost/${names.database}?host=${encodeURIComponent(host)}`
-      : `postgresql://${user}:${secret}@${host}/${names.database}`;
+    return this.provider.runtimeUrl(names.database, names.runtimeRole, password);
   }
 
   private async applied(client: Client): Promise<number[]> {

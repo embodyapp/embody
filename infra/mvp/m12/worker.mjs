@@ -16,6 +16,7 @@ import {
 } from "../../../packages/gateway/dist/index.js";
 import { cloudTasksQueue } from "../../../packages/host/dist/index.js";
 import { createTableStages } from "../../../packages/gateway/test/fixtures/m12-fixtures.mjs";
+import { viaCloudSqlSocket } from "../database/cloud-sql.mjs";
 
 const env = process.env;
 const required = [
@@ -33,9 +34,10 @@ if (!/^[a-z][a-z0-9-]+:us-central1:embody-test-[a-z0-9-]+$/.test(env.EMBODY_SQL_
   throw new Error("Approved SQL connection required");
 const dsn = new URL(env.EMBODY_PLATFORM_URL);
 // Cloud Run mounts the instance socket; `EMBODY_SQL_SOCKET=false` keeps the DSN host (local smoke).
-if (env.EMBODY_SQL_SOCKET !== "false")
-  dsn.searchParams.set("host", `/cloudsql/${env.EMBODY_SQL_CONNECTION}`);
-const url = dsn.href;
+const url =
+  env.EMBODY_SQL_SOCKET !== "false"
+    ? viaCloudSqlSocket(dsn.href, env.EMBODY_SQL_CONNECTION)
+    : dsn.href;
 
 const { Pool } = createRequire(new URL("../../../packages/gateway/package.json", import.meta.url))(
   "pg",

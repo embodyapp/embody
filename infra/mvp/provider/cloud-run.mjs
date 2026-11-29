@@ -3,6 +3,7 @@
 import { createHash } from "node:crypto";
 import { setTimeout } from "node:timers";
 import { URL } from "node:url";
+import { cloudSqlVolumeMounts, cloudSqlVolumes } from "../database/cloud-sql.mjs";
 const { fetch, AbortSignal } = globalThis;
 class ProviderError extends Error {
   constructor(method, status, accountPropagation = false) {
@@ -276,14 +277,10 @@ export function createCloudRunAppProvisioner({
         scaling: { minInstanceCount: 0, maxInstanceCount: 1 },
         maxInstanceRequestConcurrency: 4,
         timeout: "60s",
-        ...(sqlConnection
-          ? { volumes: [{ name: "cloudsql", cloudSqlInstance: { instances: [sqlConnection] } }] }
-          : {}),
+        ...(sqlConnection ? { volumes: cloudSqlVolumes(sqlConnection) } : {}),
         containers: [
           {
-            ...(sqlConnection
-              ? { volumeMounts: [{ name: "cloudsql", mountPath: "/cloudsql" }] }
-              : {}),
+            ...(sqlConnection ? { volumeMounts: cloudSqlVolumeMounts() } : {}),
             image,
             ports: [{ containerPort: 8080 }],
             resources: { limits: { cpu: "1", memory: "512Mi" }, cpuIdle: true },

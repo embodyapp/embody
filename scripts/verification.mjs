@@ -35,13 +35,23 @@ export function postgresConfiguration(env = process.env) {
     return url;
   });
   const [runtime, migration, other] = urls;
+  // PD2: a provider may serve runtimes through a pooled endpoint of the same server
+  // (`EMBODY_POSTGRES_HOST_ALIASES=pooled-host=direct-host,...`).
+  const aliases = new Map(
+    (env.EMBODY_POSTGRES_HOST_ALIASES ?? "")
+      .split(",")
+      .filter(Boolean)
+      .map((pair) => pair.split("=").map((host) => host.trim().toLowerCase())),
+  );
+  const server = (url) => aliases.get(url.hostname.toLowerCase()) ?? url.hostname.toLowerCase();
+  const sameServer = (a, b) => server(a) === server(b) && a.port === b.port;
   if (
-    runtime.host !== migration.host ||
+    !sameServer(runtime, migration) ||
     runtime.pathname !== migration.pathname ||
     decodeURIComponent(runtime.username) === decodeURIComponent(migration.username)
   )
     throw new Error("Runtime and migration roles must differ on the same test database");
-  if (other.host !== runtime.host || other.pathname === runtime.pathname)
+  if (!sameServer(other, runtime) || other.pathname === runtime.pathname)
     throw new Error("Other-app test database must be distinct on the same PostgreSQL server");
   return { runtime, migration, other };
 }
@@ -174,14 +184,21 @@ export function containerImageIdentity(container) {
   return { ...imageIdentity(imageId), name: "postgres-service", containerId };
 }
 /**
- * Identity of the PostgreSQL server under test: a local Docker fixture container, or (M09) a
- * managed Cloud SQL instance named by connection name. Exactly one must be configured.
+ * Identity of the PostgreSQL server under test: a local Docker fixture container, (M09) a
+ * managed Cloud SQL instance named by connection name, or (PD2) a Neon endpoint ID with
+ * `EMBODY_POSTGRES_PROVIDER=neon`. Exactly one must be configured.
  */
 export function databaseServiceIdentity(env = process.env) {
   const container = env.EMBODY_POSTGRES_TEST_CONTAINER?.trim();
   const instance = env.EMBODY_POSTGRES_PROVIDER_INSTANCE?.trim();
   if (container && instance)
     throw new Error("Configure either a fixture container or a provider instance, not both");
+  if (instance && env.EMBODY_POSTGRES_PROVIDER?.trim() === "neon") {
+    // PD2 Neon qualification: a dedicated project's endpoint ID (never a host or URL).
+    if (!/^ep-[a-z0-9]+(?:-[a-z0-9]+)*$/u.test(instance))
+      throw new Error("Provider PostgreSQL instance must be a Neon endpoint ID");
+    return { name: "postgres-service", provider: "neon", instance };
+  }
   if (instance) {
     if (!/^[a-z][a-z0-9-]{4,28}[a-z0-9]:us-central1:embody-test-[a-z0-9-]+$/u.test(instance))
       throw new Error(
