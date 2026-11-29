@@ -2,7 +2,7 @@
 
 **Last updated: 2026-10-27. M01–M14, M19 and M20 are DONE (16/21); M14 accepted 2026-10-27 after one rejection (B1/B2 CLI secret-echo and cleartext-http fixes), with an 18/18 live packed-CLI journey on Cloud Run (≈ $0.72 of a $6 cap); M13 accepted 2026-10-24 after two rejections (B1–B3 fixed; B4 an owner-accepted residual with hardening before G5), with a 9/9 live Cloud Run provision/promote/rollback run; M12 accepted 2026-10-20 after an initial rejection (B1 permanent source pins, fixed), with live Cloud Tasks/Cloud Run/Cloud SQL/Cloud Build controller evidence; M11 accepted 2026-10-19 with live Cloud Build evidence and MD09 decided; M10 accepted 2026-10-18 after an initial rejection, with live GCS evidence; M09 accepted 2026-10-18 with live cloud/database/wake-queue qualification and an owner-approved cost worksheet. Scope change 2026-10-14: events, subscriptions and durable workflows are now in the MVP (M19–M21 added; M09, M11–M18 amended). M05 has accepted live IAM/SQL/ingress/rotation proof and cleanup. M06 has accepted stateless/client/idle proof. M07 has accepted safe dispatch, shared PostgreSQL quotas/durable audit, ambiguity/effect-ledger/failure-injection evidence, independent code/final acceptance and exact-candidate Node22/24 CI. M08 has accepted hosted request-only runtime, zero-retention generated notifications, real-DB boot/atomicity/termination proof, packed request-only scaffold, independent final acceptance and exact-candidate Node22/24 CI. Broader G1/production provider/secure hosted release qualification, billing invoice and M09–M21 remain open.**
 
-Scope: [README](./README.md). Tasks and acceptance cases: [IMPLEMENTATION](./IMPLEMENTATION.md). Required evidence: [VERIFICATION](./VERIFICATION.md).
+Scope: [README](./README.md); current focus: [POC](./POC.md). Tasks and acceptance cases: [IMPLEMENTATION](./IMPLEMENTATION.md). Required evidence: [VERIFICATION](./VERIFICATION.md).
 
 ## How to use this tracker
 
@@ -62,6 +62,7 @@ States: `NOT_STARTED`, `BLOCKED` (explain why), `IN_PROGRESS`, `IN_REVIEW`, `DON
 | MD13 | Cron/scheduled jobs | EXCLUDED | Owner approved 2026-10-14 | Not requested; cheap follow-up once M20 exists (Cloud Scheduler to the drain endpoint) |
 | MD14 | Durable work limits | DECIDED | Owner approved 2026-10-14 | Step duration ≤ the 30 s action deadline; delay ≤ 30 days (Cloud Tasks limit); event envelope ≤ 256 KiB; delivery/inbox retention 30 days |
 | MD15 | Source retention default | DECIDED | Owner approved 2026-10-18 (relates to MD10) | Unpromoted source deleted 7 days after the upload request (M02 `sourceRetentionDays`); source referenced by a deployment/release is pinned for that record's retention ([SOURCES](./SOURCES.md#source-retention)) |
+| MD16 | POC scope, $100 spend cap, easy database switching | DECIDED | Owner 2026-11-29 (cap, DB switching); rest delegated to claude | [POC](./POC.md): $100 total cap on cloud spend until the POC is done (MD06 monthly ceiling still applies); Cloud SQL stays default but all DB coupling moves behind one provider seam with a qualified Neon adapter; integrate the stack onto `main` first; POC proof = M17-POC; M15, M16/MD10, M18, M21 deferred |
 
 ## Milestone gates
 
