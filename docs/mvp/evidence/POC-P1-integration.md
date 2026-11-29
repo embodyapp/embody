@@ -86,6 +86,6 @@ The packed/distributed baselines (`test:baseline`, the e2e-artifacts matrix) ran
 
 ### CI
 
-Recorded in the [STATUS](../STATUS.md) activity log and the PR once the run on the final candidate is green.
+CI [46292590171](https://github.com/embodyapp/embody/actions/runs/46292590171) on `63f0808` (code is identical to `db0f175`; the later commits touch only docs) passed **all 10 checks**: `quality` (22, 24), `postgres-matrix` (22, 24: test:verification, test:mvp, m08, m19, m20, m12, m13, m11, m14), the `postgres` aggregate, `e2e-artifacts-matrix` (22, 24: packed/distributed baselines), `e2e-artifacts` and `terraform`.
 
 Spend: $0. No cloud resources were created.
