@@ -35,6 +35,7 @@ import { compileManifest, type AppManifest, type AppMetadata } from "./manifest.
 import { formatTarget } from "./target.js";
 import { progressUpdateSchema } from "./protocol.js";
 import {
+  assertHostedWorkflowLimits,
   compileWorkflows,
   safeWorkflowValue,
   stepDefinition,
@@ -59,6 +60,12 @@ export interface KernelComponent {
 }
 export interface KernelOptions {
   readonly plugins: readonly EmbodyPlugin[];
+  /**
+   * `request-only`: no startup callbacks, background delivery or retained CRUD notifications.
+   * `durable`: no startup callbacks or background components; events and workflows are woken by
+   * queue tasks, and generated notifications are retained only when something handles them.
+   */
+  readonly profile?: KernelProfile;
   /** Optional app title, description and agent instructions included in the manifest. */
   readonly app?: AppMetadata;
   readonly storage: KernelStorage;
@@ -68,6 +75,7 @@ export interface KernelOptions {
   readonly eventId?: () => string;
   readonly now?: () => Date;
 }
+export type KernelProfile = "reference" | "request-only" | "durable";
 export interface HookTrace {
   readonly handlerId: string;
   readonly startedAt: number;
@@ -77,6 +85,67 @@ export interface HookTrace {
 
 const pluginId = /^[a-z][A-Za-z0-9]*(?:[-_][A-Za-z0-9]+)*$/;
 const semver = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/;
+
+/** Shared build/startup preflight. Does not inspect arbitrary module code or timers. */
+export function assertRequestOnlyPlugins(plugins: readonly EmbodyPlugin[]): void {
+  for (const plugin of plugins) {
+    const declarations = plugin as EmbodyPlugin & Record<string, unknown>;
+    for (const name of [
+      "workflows",
+      "events",
+      "subscriptions",
+      "schedules",
+      "background",
+      "capabilities",
+    ]) {
+      const value = declarations[name];
+      if (
+        value !== undefined &&
+        (typeof value !== "object" || value === null || Object.keys(value).length > 0)
+      )
+        throw new DependencyError(
+          `Request-only plugin ${plugin.id} does not support ${name}; remove the declaration or use reference mode`,
+        );
+    }
+    if (plugin.init || plugin.services)
+      throw new DependencyError(
+        `Request-only plugin ${plugin.id} cannot run init/services startup callbacks; move work into actions`,
+      );
+  }
+}
+
+/** Steps per durable workflow; bounds the wakes one workflow transaction can need. */
+export const DURABLE_WORKFLOW_MAX_STEPS = 50;
+
+/**
+ * Preflight for the hosted durable profile: workflows, event handlers and subscriptions are
+ * allowed and must fit hosted limits; always-on declarations and startup callbacks are not.
+ */
+export function assertDurablePlugins(plugins: readonly EmbodyPlugin[]): void {
+  for (const plugin of plugins) {
+    const declarations = plugin as EmbodyPlugin & Record<string, unknown>;
+    for (const name of ["schedules", "background", "capabilities"]) {
+      const value = declarations[name];
+      if (
+        value !== undefined &&
+        (typeof value !== "object" || value === null || Object.keys(value).length > 0)
+      )
+        throw new DependencyError(
+          `Durable plugin ${plugin.id} does not support ${name}; use events or delayed workflow steps instead`,
+        );
+    }
+    if (plugin.init || plugin.services)
+      throw new DependencyError(
+        `Durable plugin ${plugin.id} cannot run init/services startup callbacks; move work into actions`,
+      );
+    for (const [name, workflow] of Object.entries(plugin.workflows ?? {}))
+      if (Object.keys(workflow.steps).length > DURABLE_WORKFLOW_MAX_STEPS)
+        throw new DependencyError(
+          `Durable workflow ${plugin.id}.${name} has more than ${DURABLE_WORKFLOW_MAX_STEPS} steps; split it into workflows that start each other`,
+        );
+  }
+  assertHostedWorkflowLimits(plugins);
+}
 
 export function sortPlugins(plugins: readonly EmbodyPlugin[]): readonly EmbodyPlugin[] {
   const byId = new Map<string, EmbodyPlugin>();
@@ -174,6 +243,9 @@ export class Kernel {
   private _manifest: AppManifest | undefined;
 
   public constructor(private readonly options: KernelOptions) {}
+  public get profile(): KernelProfile {
+    return this.options.profile ?? "reference";
+  }
   public get manifest(): AppManifest {
     if (this._manifest === undefined)
       throw new DependencyError("Kernel manifest is unavailable before boot");
@@ -187,6 +259,16 @@ export class Kernel {
   }
   public get actionTargets(): readonly string[] {
     return [...this.actions.keys()].sort();
+  }
+  /**
+   * Whether a framework-generated event (CRUD or workflow lifecycle) is written to the outbox.
+   * The durable profile writes one only when this app handles it, so writes nobody listens to
+   * never wake the app. Events published by actions are always written.
+   */
+  public retainsGeneratedEvent(eventName: string): boolean {
+    if (this.profile === "request-only") return false;
+    if (this.profile === "durable") return this.eventHandlers.has(eventName);
+    return true;
   }
 
   public boot(): Promise<void> {
@@ -277,10 +359,15 @@ export class Kernel {
     }
   }
   /** Executes one already-claimed durable step. The worker owns persistence transitions. */
+  /**
+   * Runs one claimed step. `signal` aborts cooperatively (cancellation or worker shutdown) and
+   * `deadlineMs` caps the step together with its own `timeoutMs`; neither kills arbitrary code.
+   */
   public async executeWorkflowStep(
     step: WorkflowStepRecord,
     snapshot: WorkflowSnapshot,
     tx: EntityTransaction,
+    options: { readonly signal?: AbortSignal; readonly deadlineMs?: number } = {},
   ): Promise<unknown> {
     const workflow = this.workflows.get(snapshot.definition);
     if (workflow === undefined || workflow.definition.version !== snapshot.definitionVersion)
@@ -293,7 +380,13 @@ export class Kernel {
     if (!this.scopeAllows(principal.scopes, permission))
       throw new ForbiddenError("Workflow actor permission was revoked");
     const definition = stepDefinition(workflow, step.name);
-    const base = this.executionContext(principal, tx, { principal });
+    // The step sees one signal for cancellation, worker shutdown and its own time limit.
+    const controller = new AbortController();
+    const forward = (): void => controller.abort();
+    if (options.signal?.aborted) controller.abort();
+    else options.signal?.addEventListener("abort", forward, { once: true });
+    const limit = Math.min(definition.timeoutMs ?? Infinity, options.deadlineMs ?? Infinity);
+    const base = this.executionContext(principal, tx, { principal, signal: controller.signal });
     const outputs = Object.fromEntries(
       snapshot.steps
         .filter((item) => item.output !== undefined)
@@ -306,29 +399,18 @@ export class Kernel {
       outputs: freeze(outputs),
       attempt: step.attempt,
     }) as WorkflowStepContext;
-    if (step.status === "compensating") {
-      if (definition.compensate === undefined) return undefined;
-      await definition.compensate(step.output, context);
-      return undefined;
-    }
-    const run = Promise.resolve(definition.handler(context));
     let result: unknown;
-    if (definition.timeoutMs === undefined) result = await run;
-    else {
-      let timer: ReturnType<typeof setTimeout> | undefined;
-      try {
-        result = await Promise.race([
-          run,
-          new Promise<never>((_, reject) => {
-            timer = setTimeout(
-              () => reject(new UnavailableError("Workflow step timed out")),
-              definition.timeoutMs,
-            );
-          }),
-        ]);
-      } finally {
-        if (timer !== undefined) clearTimeout(timer);
+    try {
+      if (step.status === "compensating") {
+        if (definition.compensate === undefined) return undefined;
+        const compensate = definition.compensate;
+        await bounded(() => compensate(step.output, context), limit, controller);
+        return undefined;
       }
+      if (controller.signal.aborted) throw new UnavailableError("Workflow step cancelled");
+      result = await bounded(() => definition.handler(context), limit, controller);
+    } finally {
+      options.signal?.removeEventListener("abort", forward);
     }
     const parsed = definition.output?.safeParse(result);
     if (parsed !== undefined && !parsed.success)
@@ -404,6 +486,16 @@ export class Kernel {
     try {
       this.phase("resolve");
       this.sorted = sortPlugins(this.options.plugins);
+      if (this.options.profile === "request-only") {
+        assertRequestOnlyPlugins(this.sorted);
+        if (this.options.components?.length)
+          throw new DependencyError("Request-only kernels cannot start background components");
+      }
+      if (this.options.profile === "durable") {
+        assertDurablePlugins(this.sorted);
+        if (this.options.components?.length)
+          throw new DependencyError("Durable kernels cannot start background components");
+      }
       for (const workflow of compileWorkflows(this.sorted))
         this.workflows.set(workflow.target, workflow);
       this.phase("schema");
@@ -533,7 +625,7 @@ export class Kernel {
               };
             }),
           });
-          if (started.created)
+          if (started.created && this.retainsGeneratedEvent(`${target}.started`))
             await ctx.events.publish(`${target}.started`, { workflowId: started.instance.id });
           return repository(tx).get(started.instance.id);
         } catch (error) {
@@ -558,10 +650,9 @@ export class Kernel {
               ? await repo.cancel(request.id, now)
               : await repo.retry(request.id, now);
         if (value === null) throw new NotFoundError("Workflow was not found");
-        await ctx.events.publish(
-          `${target}.${operation === "get" ? "statused" : operation + "led"}`,
-          { workflowId: request.id },
-        );
+        const eventName = `${target}.${operation === "get" ? "statused" : operation + "led"}`;
+        if (this.retainsGeneratedEvent(eventName))
+          await ctx.events.publish(eventName, { workflowId: request.id });
         return value;
       };
     this.registerAction(`${target}.status`, { input: z.object({ id }), handler: control("get") });
@@ -596,8 +687,15 @@ export class Kernel {
           this.runHooks(`${entity.target}.beforeDelete`, payload, context).then(() => undefined),
         afterDelete: (payload: unknown) =>
           this.runHooks(`${entity.target}.afterDelete`, payload, context).then(() => undefined),
-        publish: (eventName: string, payload: unknown) =>
-          context.events.publish(eventName, payload),
+        publish: (eventName: string, payload: unknown) => {
+          if (!this.retainsGeneratedEvent(eventName)) {
+            // Generated CRUD notifications nobody handles have zero retention, not delivery
+            // semantics. Entity writes and synchronous hooks still share the original transaction.
+            this.validateEvent(eventName, payload);
+            return Promise.resolve();
+          }
+          return context.events.publish(eventName, payload);
+        },
       };
       entities[entity.entityType] = entity.createStore(principal.orgId, {
         ...tx,
@@ -622,6 +720,10 @@ export class Kernel {
       },
       events: {
         publish: async (eventName: string, payload: unknown) => {
+          if (this.options.profile === "request-only")
+            throw new DependencyError(
+              "Request-only actions cannot publish events requiring delivery; use reference mode",
+            );
           if (tx.outbox === undefined)
             throw new DependencyError("Storage transaction does not support outbox");
           this.validateEvent(eventName, payload);
@@ -710,5 +812,57 @@ export class Kernel {
     for (const component of [...this.started].reverse()) await component.stop?.();
     this.started.length = 0;
     await this.options.storage.close();
+  }
+}
+
+/**
+ * Runs a step until it settles. At its time limit or on abort the step is signalled, and this
+ * still waits for it to settle, so a late write can never escape the step's transaction after
+ * the worker records the outcome. A cancelled step that still succeeds returns its result so it
+ * is compensated. Cancellation is cooperative, not a kill.
+ */
+async function bounded<T>(
+  start: () => T | Promise<T>,
+  limit: number,
+  controller: AbortController,
+): Promise<T> {
+  const run = Promise.resolve().then(start);
+  let reason: "timed out" | "cancelled" | undefined;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let onAbort: (() => void) | undefined;
+  const stopped = new Promise<void>((resolve) => {
+    onAbort = () => {
+      reason ??= "cancelled";
+      resolve();
+    };
+    controller.signal.addEventListener("abort", onAbort, { once: true });
+    if (limit !== Infinity)
+      timer = setTimeout(() => {
+        reason = "timed out";
+        controller.abort();
+      }, limit);
+  });
+  try {
+    const first = await Promise.race([
+      run.then(
+        (value) => ({ settled: true as const, value }),
+        (error: unknown) => ({ settled: true as const, error }),
+      ),
+      stopped.then(() => ({ settled: false as const })),
+    ]);
+    if (first.settled && reason === undefined) {
+      if ("error" in first) throw first.error;
+      return first.value;
+    }
+    const late = await run.then(
+      (value) => ({ ok: true as const, value }),
+      () => ({ ok: false as const }),
+    );
+    // A cancelled step that still finished has done its effect: report it so it is compensated.
+    if (reason === "cancelled" && late.ok) return late.value;
+    throw new UnavailableError(`Workflow step ${reason ?? "cancelled"}`);
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
+    if (onAbort !== undefined) controller.signal.removeEventListener("abort", onAbort);
   }
 }
