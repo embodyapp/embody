@@ -36,6 +36,7 @@ export async function installPackedConsumer({ dir, framework, frameworkDir, root
   const tarballs = new Map(framework.map((entry) => [entry.name, join(frameworkDir, entry.file)]));
   for (const name of [
     "@embody/core",
+    "@embody/genui",
     "@embody/cloud-contracts",
     "@embody/storage",
     "@embody/auth",
