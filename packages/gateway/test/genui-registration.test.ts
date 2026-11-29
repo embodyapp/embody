@@ -64,6 +64,8 @@ it("discovers the host's exact enriched generation after authenticated registrat
     },
     audit,
     resourceTimeoutMs: 50,
+    // MCP Apps capability is negotiated per session; GenUI needs stateful MCP.
+    mcp: { sessionMode: "stateful" },
     fetch: async (input, init) => {
       const url = input instanceof Request ? new URL(input.url) : new URL(String(input));
       if (url.pathname === "/genui/resources/read") {
