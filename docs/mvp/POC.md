@@ -53,7 +53,7 @@ Out of scope for the POC proof: the second workspace, event wakes (M21), and rer
 
 | Mission | Depends on | Spend | Branch / session |
 |---|---|---|---|
-| P1 Integrate the accepted stack onto `main` | — | $0 | to be recorded |
+| P1 Integrate the accepted stack onto `main` | — | $0 | `claude/mvp-poc-integration-961824`, draft [#67](https://github.com/embodyapp/embody/pull/67). IN_REVIEW: merge `38948ab` + reconciliation `fb1a42f`; [evidence](./evidence/POC-P1-integration.md). Not merged (owner's step). |
 | P2 Database provider seam and Neon adapter (PD2) | — | ≤ $10 | to be recorded |
 | P3 M17-POC proof (PD4) | P1 (runs on the integrated candidate; may prepare tooling on the stack earlier) | ≤ $40 | to be recorded |
 
