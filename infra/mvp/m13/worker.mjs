@@ -16,7 +16,7 @@ import {
   ReleaseStages,
   appResourceNames,
   cloudRunHealthProbe,
-  cloudSqlDatabase,
+  databaseProviderFromConfig,
   createDeploymentWorker,
 } from "../../../packages/gateway/dist/index.js";
 import { cloudTasksQueue } from "../../../packages/host/dist/index.js";
@@ -35,21 +35,22 @@ const required = [
   "EMBODY_M12_QUEUE",
   "EMBODY_M12_TASK_URL",
   "EMBODY_M12_INVOKER",
-  "EMBODY_SQL_CONNECTION",
   "EMBODY_M13_PLATFORM",
   "EMBODY_M13_PROJECT_NUMBER",
   "EMBODY_M13_WAKE_SERVICE",
 ];
 for (const name of required) if (!env[name]) throw new Error(`Missing ${name}`);
-if (!/^[a-z][a-z0-9-]+:us-central1:embody-test-[a-z0-9-]+$/.test(env.EMBODY_SQL_CONNECTION))
+// PD2: the database adapter comes from configuration only (Cloud SQL when
+// EMBODY_SQL_CONNECTION is set; EMBODY_DATABASE_PROVIDER=neon + EMBODY_NEON_HOST for Neon).
+const sql = databaseProviderFromConfig(env);
+if (
+  sql.kind === "cloudsql" &&
+  !/^[a-z][a-z0-9-]+:us-central1:embody-test-[a-z0-9-]+$/.test(env.EMBODY_SQL_CONNECTION)
+)
   throw new Error("Approved SQL connection required");
-// PD2: every Cloud SQL specific (socket, volume, connector IAM) comes from the adapter.
-const sql = cloudSqlDatabase({
-  connection: env.EMBODY_SQL_CONNECTION,
-  platformSocket: env.EMBODY_SQL_SOCKET !== "false",
-});
 const platform = JSON.parse(env.EMBODY_M13_PLATFORM);
-const project = env.EMBODY_SQL_CONNECTION.split(":")[0];
+const project = env.EMBODY_GCP_PROJECT ?? env.EMBODY_SQL_CONNECTION?.split(":")[0];
+if (!project) throw new Error("Missing EMBODY_GCP_PROJECT");
 const recipe = JSON.parse(env.EMBODY_M12_RECIPE);
 const store = new PostgresGatewayStore(sql.connectionUrl(env.EMBODY_PLATFORM_URL, "runtime"));
 const builds = new CloudBuildProvider({ recipe, timeoutMs: 15_000 });

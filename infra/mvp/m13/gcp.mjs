@@ -421,6 +421,8 @@ export function createM13GcpProvider({
         EMBODY_SQL_CONNECTION: context.connection,
         EMBODY_M13_PLATFORM: JSON.stringify(platform),
         EMBODY_M13_PROJECT_NUMBER: String(context.projectNumber),
+        // Kept so the worker's request body is unchanged by PD2 (the worker no longer reads it).
+        EMBODY_M13_SQL_INSTANCE: context.sql,
         EMBODY_M13_WAKE_SERVICE: context.service,
       };
       await deployService(context.service, {

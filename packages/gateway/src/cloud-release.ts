@@ -1,10 +1,6 @@
 import { cloudRunInvocationToken } from "./cloud-run.js";
 import { metadataAccessToken } from "./source-storage.js";
-import type {
-  ConditionedProjectGrant,
-  DatabaseProvider,
-  ProjectIamWriter,
-} from "./database-provider.js";
+import type { ConditionedProjectGrant, DatabaseProvider } from "./database-provider.js";
 import {
   CANDIDATE_LABELS,
   type AppIdentityAdmin,
@@ -72,7 +68,7 @@ const strings = (value: unknown): Record<string, string> =>
  * provisioning (`AppIdentityAdmin`) runs with an identity-admin credential at reservation.
  */
 export class GoogleReleaseProvider
-  implements CandidateProvider, AppIdentityProvider, AppIdentityAdmin, ProjectIamWriter
+  implements CandidateProvider, AppIdentityProvider, AppIdentityAdmin
 {
   private readonly fetcher: typeof fetch;
   private readonly token: () => Promise<string>;
@@ -364,7 +360,12 @@ export class GoogleReleaseProvider
   /** Delegates to the database provider (PD2); unconfigured is an error, never a silent pass. */
   public async ensureDatabaseClient(email: string, signal: AbortSignal): Promise<void> {
     if (!this.options.database) throw new ReleaseProviderError("Database provider not configured");
-    await this.options.database.authorizeRuntime(email, this, signal);
+    // The IAM writer is handed only to the adapter, never exposed on this class.
+    await this.options.database.authorizeRuntime(
+      email,
+      { addConditionedProjectMember: (grant, s) => this.addConditionedProjectMember(grant, s) },
+      signal,
+    );
   }
   /**
    * Adds `member` to the project binding of `role` **with exactly this condition** (review note
@@ -374,7 +375,7 @@ export class GoogleReleaseProvider
    * provider's role only. Each app adds one member: a project allow policy holds at most 1,500
    * principals, which bounds apps per project (RELEASES).
    */
-  public async addConditionedProjectMember(
+  private async addConditionedProjectMember(
     grant: ConditionedProjectGrant,
     signal: AbortSignal,
   ): Promise<void> {

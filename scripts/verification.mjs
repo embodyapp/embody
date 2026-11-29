@@ -43,6 +43,10 @@ export function postgresConfiguration(env = process.env) {
       .filter(Boolean)
       .map((pair) => pair.split("=").map((host) => host.trim().toLowerCase())),
   );
+  // An alias may only name the migration URL's own server (a typo cannot merge two servers).
+  for (const target of aliases.values())
+    if (target !== migration.hostname.toLowerCase())
+      throw new Error("PostgreSQL host aliases must point at the migration URL's host");
   const server = (url) => aliases.get(url.hostname.toLowerCase()) ?? url.hostname.toLowerCase();
   const sameServer = (a, b) => server(a) === server(b) && a.port === b.port;
   if (
@@ -195,8 +199,21 @@ export function databaseServiceIdentity(env = process.env) {
     throw new Error("Configure either a fixture container or a provider instance, not both");
   if (instance && env.EMBODY_POSTGRES_PROVIDER?.trim() === "neon") {
     // PD2 Neon qualification: a dedicated project's endpoint ID (never a host or URL).
-    if (!/^ep-[a-z0-9]+(?:-[a-z0-9]+)*$/u.test(instance))
+    if (!/^ep-[a-z0-9]+(?:-[a-z0-9]+)*$/u.test(instance) || /-pool/u.test(instance))
       throw new Error("Provider PostgreSQL instance must be a Neon endpoint ID");
+    // The URLs under test must be this endpoint's (direct or pooled), not some other server.
+    for (const key of ["EMBODY_POSTGRES_URL", "EMBODY_POSTGRES_MIGRATION_URL"])
+      if (env[key]) {
+        let host;
+        try {
+          host = new URL(env[key]).hostname.toLowerCase();
+        } catch {
+          host = "";
+        }
+        // The endpoint ID, optionally with one suffix label (the pooled form), then the domain.
+        if (!new RegExp(`^${instance}(?:-[a-z]+)?\\.`, "u").test(host))
+          throw new Error("Neon test URLs must target the named endpoint (value redacted)");
+      }
     return { name: "postgres-service", provider: "neon", instance };
   }
   if (instance) {

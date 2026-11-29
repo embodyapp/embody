@@ -15,7 +15,7 @@ import * as gateway from "../../packages/gateway/dist/index.js";
 import { STORAGE_MIGRATIONS } from "../../packages/storage/dist/index.js";
 
 const ROOT = new URL("../../", import.meta.url).pathname;
-const SKIP = new Set(["node_modules", "dist", ".terraform", "coverage", ".artifacts", "test"]);
+const SKIP = new Set(["node_modules", "dist", ".terraform", "coverage", ".artifacts"]);
 async function files(directory, accept) {
   const out = [];
   for (const entry of await readdir(join(ROOT, directory), { withFileTypes: true })) {
@@ -28,7 +28,12 @@ async function files(directory, accept) {
 }
 const source = (name) => /\.(?:ts|mts|mjs|js|tf|sh)$/.test(name) && !/\.d\.ts$/.test(name);
 async function scanned() {
-  const packages = (await readdir(join(ROOT, "packages"))).map((name) => `packages/${name}/src`);
+  const names = await readdir(join(ROOT, "packages"));
+  // Product sources, plus the test fixtures the live harnesses import (m12/m13 workers).
+  const packages = names.flatMap((name) => [
+    `packages/${name}/src`,
+    `packages/${name}/test/fixtures`,
+  ]);
   const roots = [...packages, "infra/mvp", "scripts"];
   const all = [];
   for (const directory of roots)
@@ -57,8 +62,21 @@ const COUPLING = [
       "packages/gateway/src/database-neon.ts",
       // The configuration selector documents each adapter's settings.
       "packages/gateway/src/database-config.ts",
-      "infra/mvp/database/neon.mjs",
       "infra/mvp/database/neon-qualify.mjs",
+    ]),
+  },
+  {
+    // Instance provisioning is per provider by definition: only the Cloud SQL harnesses that
+    // create, operate or probe the instance (M05/M09/M12) may call the Admin API.
+    provider: "Cloud SQL Admin API",
+    pattern: /sqladmin\.googleapis\.com/u,
+    allowed: new Set([
+      "infra/mvp/fixture/bootstrap.mjs",
+      "infra/mvp/m05/main.tf",
+      "infra/mvp/m09/main.tf",
+      "infra/mvp/m09/gcp.mjs",
+      "infra/mvp/m09/queue-probe.mjs",
+      "infra/mvp/m12/gcp.mjs",
     ]),
   },
 ];
@@ -83,10 +101,14 @@ const PROVIDER_SQL = [
   /\bpg_cron\b|\bcron\.schedule\b|\bpg_stat_statements\b|\bpgaudit\b|\bpg_partman\b/iu,
   /\bsupabase_\w+\b|\bauth\.uid\(\)/iu,
 ];
-const isSql = (text) => /\b(?:SELECT|CREATE|ALTER|GRANT|REVOKE|INSERT|UPDATE|DELETE)\b/u.test(text);
+const isSql = (text) =>
+  /\b(?:SELECT|CREATE|ALTER|GRANT|REVOKE|INSERT|UPDATE|DELETE|SET|DROP)\b/iu.test(text);
 
 test("PD2: application SQL is standard PostgreSQL 16 (no provider SQL or extensions)", async () => {
-  const product = (await scanned()).filter((path) => path.startsWith("packages/"));
+  // Product sources and their harness fixtures, plus the bootstrap SQL every provider runs.
+  const product = (await scanned()).filter(
+    (path) => path.startsWith("packages/") || path === "infra/mvp/m09/sql.mjs",
+  );
   assert.ok(product.length > 20, "product sources found");
   const violations = [];
   for (const path of product) {
@@ -115,6 +137,7 @@ test("PD2: the guard catches what it is meant to catch", () => {
     "GRANT neon_superuser TO x",
     "SELECT cron.schedule('x', '* * * * *', 'SELECT 1')",
     "GRANT rds_superuser TO x",
+    "grant cloudsqlsuperuser to x",
   ])
     assert.ok(caught(sql), sql);
   for (const sql of [
@@ -127,6 +150,8 @@ test("PD2: the guard catches what it is meant to catch", () => {
   assert.ok(cloud.test('{ name: "x", cloudSqlInstance: { instances: [c] } }'));
   assert.ok(cloud.test("host=/cloudsql/p:r:i"));
   assert.ok(COUPLING[1].pattern.test("ep-a-1-pooler.us-east-2.aws.neon.tech"));
+  const literalSql = (text) => isSql(text) && PROVIDER_SQL.some((p) => p.test(text));
+  assert.ok(literalSql("grant cloudsqlsuperuser to x"));
 });
 
 test("PD2: the harness Cloud SQL twin matches the product adapter exactly", async () => {
@@ -164,7 +189,21 @@ test("PD2: verification gates accept a Neon endpoint and a declared pooled alias
     }),
     { name: "postgres-service", provider: "neon", instance: "ep-cool-river-123456" },
   );
-  for (const instance of ["postgresql://u:p@h/d", "ep-x.us-east-2.aws.neon.tech", "prod"])
+  assert.throws(
+    () =>
+      databaseServiceIdentity({
+        EMBODY_POSTGRES_PROVIDER: "neon",
+        EMBODY_POSTGRES_PROVIDER_INSTANCE: "ep-cool-river-123456",
+        EMBODY_POSTGRES_URL: "postgresql://u:p@ep-other-1.us-east-2.aws.neon.tech/d",
+      }),
+    /must target the named endpoint/,
+  );
+  for (const instance of [
+    "postgresql://u:p@h/d",
+    "ep-x.us-east-2.aws.neon.tech",
+    "prod",
+    "ep-cool-river-123456-pooler",
+  ])
     assert.throws(
       () =>
         databaseServiceIdentity({
@@ -194,5 +233,9 @@ test("PD2: verification gates accept a Neon endpoint and a declared pooled alias
         EMBODY_POSTGRES_HOST_ALIASES: "pool.example=direct.example",
       }),
     /must differ on the same test database/,
+  );
+  assert.throws(
+    () => postgresConfiguration({ ...env, EMBODY_POSTGRES_HOST_ALIASES: "pool.example=elsewhere" }),
+    /must point at the migration URL's host/,
   );
 });

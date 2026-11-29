@@ -9,8 +9,8 @@ import {
   GcsSourceObjectStore,
   PostgresGatewayStore,
   cloudRunInvocationToken,
-  cloudSqlDatabase,
   createWorkspaceGateway,
+  databaseProviderFromConfig,
   hostedSigningIdentity,
 } from "../../../packages/gateway/dist/index.js";
 import { cloudTasksQueue } from "../../../packages/host/dist/index.js";
@@ -23,17 +23,14 @@ for (const name of [
   "GATEWAY_JWT_KID",
   "GATEWAY_JWT_PRIVATE_KEY",
   "GATEWAY_JWT_PUBLIC_JWKS",
-  "EMBODY_SQL_CONNECTION",
   "EMBODY_M12_QUEUE",
   "EMBODY_M12_TASK_URL",
   "EMBODY_M12_INVOKER",
 ])
   if (!env[name]) throw new Error(`Missing ${name}`);
+// PD2: the database adapter comes from configuration only (see docs/mvp/DATABASE.md).
 const store = new PostgresGatewayStore(
-  cloudSqlDatabase({ connection: env.EMBODY_SQL_CONNECTION }).connectionUrl(
-    env.GATEWAY_PLATFORM_DATABASE_URL,
-    "runtime",
-  ),
+  databaseProviderFromConfig(env).connectionUrl(env.GATEWAY_PLATFORM_DATABASE_URL, "runtime"),
 );
 const gateway = createWorkspaceGateway({
   store,
