@@ -54,7 +54,7 @@ Out of scope for the POC proof: the second workspace, event wakes (M21), and rer
 | Mission | Depends on | Spend | Branch / session |
 |---|---|---|---|
 | P1 Integrate the accepted stack onto `main` | — | $0 | to be recorded |
-| P2 Database provider seam and Neon adapter (PD2) | — | ≤ $10 | to be recorded |
+| P2 Database provider seam and Neon adapter (PD2) | — | ≤ $10 | `claude/mvp-poc-db-seam-44e83d`. Seam, Cloud SQL and Neon adapters, guard, [DATABASE.md](./DATABASE.md) and an executable switch drill are done; local suites pass on the Cloud SQL adapter (mvp 669, m12 129, m13 102, m14 16, zero skips); independent review accepted with nits, all fixed. **Neon live qualification is pending** the owner's Neon project. |
 | P3 M17-POC proof (PD4) | P1 (runs on the integrated candidate; may prepare tooling on the stack earlier) | ≤ $40 | to be recorded |
 
 ## Spend ledger
