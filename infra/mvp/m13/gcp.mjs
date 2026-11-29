@@ -16,6 +16,12 @@ import { setTimeout as delay } from "node:timers/promises";
 import { promisify } from "node:util";
 import { deadlineFetch, operatorToken } from "../m09/gcp.mjs";
 import { createM12GcpProvider, m12Names } from "../m12/gcp.mjs";
+import {
+  CLOUD_SQL_CLIENT_ROLE,
+  ONLY_CLOUD_SQL_CLIENT,
+  cloudSqlVolumeMounts,
+  cloudSqlVolumes,
+} from "../database/cloud-sql.mjs";
 
 const { AbortSignal, Buffer, URL, fetch } = globalThis;
 const exec = promisify(execFile);
@@ -57,8 +63,7 @@ export function m13Conditions(project, projectNumber, n) {
     `resource.name.startsWith("projects/${project}/${path}") || resource.name.startsWith("projects/${projectNumber}/${path}")`;
   return { secrets: either(`secrets/${n.platformPrefix}-a`) };
 }
-const ONLY_SQL_CLIENT =
-  "api.getAttribute('iam.googleapis.com/modifiedGrantsByRole', []).hasOnly(['roles/cloudsql.client'])";
+const ONLY_SQL_CLIENT = ONLY_CLOUD_SQL_CLIENT;
 
 export function m13Names(project, prefix, runId) {
   const account = (id) => ({ id, email: `${id}@${project}.iam.gserviceaccount.com` });
@@ -217,7 +222,7 @@ export function createM13GcpProvider({
             members: [worker],
             condition: { title: "m13 app secrets only", expression: conditions.secrets },
           },
-          { role: "roles/cloudsql.client", members: [sa(n.gatewayAccount.email)] },
+          { role: CLOUD_SQL_CLIENT_ROLE, members: [sa(n.gatewayAccount.email)] },
         ];
       });
       await secret(n.gatewayKey, undefined, runId);
@@ -356,7 +361,7 @@ export function createM13GcpProvider({
           serviceAccount: context.gatewayAccount.email,
           timeout: "60s",
           scaling: { minInstanceCount: 0, maxInstanceCount: 2 },
-          volumes: [{ name: "cloudsql", cloudSqlInstance: { instances: [context.connection] } }],
+          volumes: cloudSqlVolumes(context.connection),
           containers: [
             {
               image,
@@ -374,7 +379,7 @@ export function createM13GcpProvider({
                 },
               ],
               resources: { limits: { cpu: "1", memory: "512Mi" }, cpuIdle: true },
-              volumeMounts: [{ name: "cloudsql", mountPath: "/cloudsql" }],
+              volumeMounts: cloudSqlVolumeMounts(),
             },
           ],
         },
@@ -416,7 +421,6 @@ export function createM13GcpProvider({
         EMBODY_SQL_CONNECTION: context.connection,
         EMBODY_M13_PLATFORM: JSON.stringify(platform),
         EMBODY_M13_PROJECT_NUMBER: String(context.projectNumber),
-        EMBODY_M13_SQL_INSTANCE: context.sql,
         EMBODY_M13_WAKE_SERVICE: context.service,
       };
       await deployService(context.service, {
@@ -427,7 +431,7 @@ export function createM13GcpProvider({
           timeout: "60s",
           maxInstanceRequestConcurrency: 4,
           scaling: { minInstanceCount: 0, maxInstanceCount: 2 },
-          volumes: [{ name: "cloudsql", cloudSqlInstance: { instances: [context.connection] } }],
+          volumes: cloudSqlVolumes(context.connection),
           containers: [
             {
               image,
@@ -447,7 +451,7 @@ export function createM13GcpProvider({
                 },
               ],
               resources: { limits: { cpu: "1", memory: "512Mi" }, cpuIdle: true },
-              volumeMounts: [{ name: "cloudsql", mountPath: "/cloudsql" }],
+              volumeMounts: cloudSqlVolumeMounts(),
             },
           ],
         },
@@ -472,7 +476,7 @@ export function createM13GcpProvider({
         region: REGION,
         projectNumber: String(context.projectNumber),
         prefix: context.platformPrefix,
-        sqlInstance: context.sql,
+        database: lib.cloudSqlDatabase({ connection: context.connection }),
         wakeService: context.service,
         accessToken,
       });
@@ -513,7 +517,7 @@ export function createM13GcpProvider({
           const role = binding.role.startsWith(`projects/${project}/roles/${context.role}_`)
             ? `custom/${binding.role.slice(`projects/${project}/roles/${context.role}_`.length)}${binding.condition ? "?prefixed" : ""}`
             : binding.condition?.expression === ONLY_SQL_CLIENT
-              ? `${binding.role}?onlyGrants=roles/cloudsql.client`
+              ? `${binding.role}?onlyGrants=${CLOUD_SQL_CLIENT_ROLE}`
               : binding.condition?.expression?.includes(`${context.platformPrefix}-a`)
                 ? `${binding.role}?runtimesOnly`
                 : binding.role;

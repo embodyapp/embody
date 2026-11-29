@@ -22,6 +22,7 @@ import {
   type ReleaseRecord,
 } from "./deployment.js";
 import { wakeUrl } from "./wake-forwarder.js";
+import type { DatabaseAttachment, DatabaseProvider } from "./database-provider.js";
 import type {
   CandidateSweeper,
   DeploymentStageContext,
@@ -32,8 +33,8 @@ import type {
 
 /**
  * M13 provisioning, readiness checks, promotion preparation and candidate retirement against
- * provider ports (Cloud Run, IAM/Secret Manager/Cloud Tasks and the shared Cloud SQL instance in
- * production, memory fakes in tests). Every provider resource is named and labelled from platform
+ * provider ports (Cloud Run, IAM/Secret Manager/Cloud Tasks and the shared PostgreSQL instance
+ * behind the `DatabaseProvider` seam in production, memory fakes in tests). Every provider resource is named and labelled from platform
  * records (workspace, app, deployment), never from task input or build output, so a re-run after
  * a crash adopts what an earlier run created, and removal is ownership-checked.
  * See docs/mvp/RELEASES.md.
@@ -123,7 +124,8 @@ export interface CandidateSpec {
   readonly annotations: Readonly<Record<string, string>>;
   readonly env: readonly CandidateEnv[];
   readonly maxInstances: number;
-  readonly cloudSqlConnection?: string;
+  /** What the database provider needs attached to the runtime (volumes, mounts), if anything. */
+  readonly databaseAttachment?: DatabaseAttachment;
   /** Extra OIDC audiences the provider accepts for invocation (the app's stable wake URL). */
   readonly customAudiences?: readonly string[];
 }
@@ -174,8 +176,9 @@ export interface AppIdentityAdmin {
     signal: AbortSignal,
   ): Promise<{ readonly email: string } | "pending">;
   /**
-   * The Cloud SQL connector authorizes by identity: the runtime gets `roles/cloudsql.client`,
-   * conditioned on the shared instance. Database access itself stays per app.
+   * Lets the runtime identity reach the database through the configured `DatabaseProvider`
+   * (connector-level IAM where the provider needs it, conditioned on the shared instance).
+   * Database access itself stays per app role.
    */
   ensureDatabaseClient(email: string, signal: AbortSignal): Promise<void>;
   /** Creates or adopts the secret; its only accessor is `accessorEmail`. */
@@ -196,8 +199,8 @@ export interface AppIdentityAdmin {
   grantOnAccount(email: string, role: string, member: string, signal: AbortSignal): Promise<void>;
 }
 /**
- * Provisions an app's identities once, at reservation: the runtime identity with the Cloud SQL
- * client role and its database secret, and for durable apps the wake queue, the wake invoker and
+ * Provisions an app's identities once, at reservation: the runtime identity with database
+ * provider access and its database secret, and for durable apps the wake queue, the wake invoker and
  * the wake route. Grants the deployment worker exactly `actAs` on the runtime (to deploy
  * candidates as it) and, durable, token creation on the invoker (to forward wakes). Idempotent;
  * `pending` while IAM propagates. These resources live as long as the app (M15 app delete).
@@ -246,7 +249,7 @@ export interface WorkflowVersionInUse {
   readonly version: string;
   readonly instances: number;
 }
-/** The shared Cloud SQL instance, through a provisioner role (CREATEDB, CREATEROLE, no superuser). */
+/** The shared PostgreSQL instance, through a provisioner role (CREATEDB, CREATEROLE, no superuser). */
 export interface AppDatabase {
   /** Database, owner and runtime roles, schema grants; idempotent. */
   ensure(names: AppResourceNames): Promise<void>;
@@ -399,8 +402,8 @@ export interface ReleasePlatform {
   readonly controllerServiceAccount: string;
   readonly jwtIssuer: string;
   readonly jwksUrl: string;
-  /** `project:region:instance` of the shared Cloud SQL instance (mounted at `/cloudsql`). */
-  readonly cloudSqlConnection?: string;
+  /** The database provider (PD2): supplies the runtime's attachment, if it needs one. */
+  readonly database?: Pick<DatabaseProvider, "runtimeAttachment">;
   /** For Cloud Run's deterministic service URLs. */
   readonly projectNumber?: string;
   readonly region?: string;
@@ -558,6 +561,7 @@ export class ReleaseStages implements DeploymentStages {
     wake: { readonly queue: string; readonly invokerEmail: string } | undefined,
   ): CandidateSpec {
     const { platform } = this.options;
+    const attachment = platform.database?.runtimeAttachment();
     const drain = wake
       ? wakeUrl(platform.wakeBaseUrl!, record.workspaceId, record.appId)
       : undefined;
@@ -594,7 +598,7 @@ export class ReleaseStages implements DeploymentStages {
       ],
       maxInstances: HOSTED_PROFILE.maxInstancesPerApp,
       ...(drain ? { customAudiences: [drain] } : {}),
-      ...(platform.cloudSqlConnection ? { cloudSqlConnection: platform.cloudSqlConnection } : {}),
+      ...(attachment ? { databaseAttachment: attachment } : {}),
     };
   }
 

@@ -10,6 +10,7 @@ import { performance } from "node:perf_hooks";
 import { setTimeout as delay } from "node:timers/promises";
 import { pathToFileURL, URL } from "node:url";
 import { latencySummary } from "./sql.mjs";
+import { CLOUD_SQL_PROXY_BINARY, cloudSqlProxyArgs } from "../database/cloud-sql.mjs";
 
 const ROOT = new URL("../../../", import.meta.url).pathname;
 
@@ -79,13 +80,9 @@ async function gate(name) {
 }
 
 export async function runSqlSuite(secret) {
-  const proxy = spawn(
-    "/usr/local/bin/cloud-sql-proxy",
-    ["--port=5432", "--address=127.0.0.1", secret.instance],
-    {
-      stdio: "ignore",
-    },
-  );
+  const proxy = spawn(CLOUD_SQL_PROXY_BINARY, cloudSqlProxyArgs(secret.instance, 5432), {
+    stdio: "ignore",
+  });
   try {
     await portOpen(5432);
     await mkdir("/tmp/m09-evidence", { recursive: true });

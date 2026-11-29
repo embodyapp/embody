@@ -10,6 +10,11 @@ import {
   probeRuntimeIsolation,
   createRuntimeSqlProbe,
 } from "../../../scripts/probe-m05-runtime.mjs";
+import {
+  CLOUD_SQL_PROXY_BINARY,
+  cloudSqlProxyArgs,
+  viaCloudSqlSocket,
+} from "../database/cloud-sql.mjs";
 const mode = process.argv[2] ?? process.env.EMBODY_FIXTURE_MODE;
 let proxy;
 let stage = "connection-validation";
@@ -19,19 +24,17 @@ async function main() {
     throw new Error("Approved SQL connection required");
   const socketDsn = (value) => {
     const url = new URL(value);
-    if (process.env.EMBODY_SQL_SOCKET === "true")
-      url.searchParams.set("host", `/cloudsql/${instance}`);
-    return url.href;
+    return process.env.EMBODY_SQL_SOCKET === "true"
+      ? viaCloudSqlSocket(url.href, instance)
+      : url.href;
   };
   for (const name of ["DATABASE_URL", "GATEWAY_PLATFORM_DATABASE_URL"])
     if (process.env[name]) process.env[name] = socketDsn(process.env[name]);
   if (process.env.EMBODY_SQL_SOCKET !== "true") {
     stage = "proxy-start";
-    proxy = spawn(
-      "/usr/local/bin/cloud-sql-proxy",
-      ["--address=127.0.0.1", "--port=5432", instance],
-      { stdio: ["ignore", "pipe", "pipe"] },
-    );
+    proxy = spawn(CLOUD_SQL_PROXY_BINARY, cloudSqlProxyArgs(instance, 5432), {
+      stdio: ["ignore", "pipe", "pipe"],
+    });
     proxy.on("error", () => {});
     const proxyDiagnostic = (chunk) => {
       const status = /\b(401|403|404|429|500|503)\b/.exec(String(chunk))?.[1];

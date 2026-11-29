@@ -16,6 +16,12 @@ import { setTimeout as delay } from "node:timers/promises";
 import { promisify } from "node:util";
 import { deadlineFetch, operatorToken } from "../m09/gcp.mjs";
 import { createM11GcpProvider, m11Names } from "../m11/gcp.mjs";
+import {
+  CLOUD_SQL_CLIENT_ROLE,
+  cloudSqlConnection,
+  cloudSqlVolumeMounts,
+  cloudSqlVolumes,
+} from "../database/cloud-sql.mjs";
 
 const { AbortSignal, Buffer, URL, fetch } = globalThis;
 const exec = promisify(execFile);
@@ -28,7 +34,7 @@ const SECRETS = "https://secretmanager.googleapis.com/v1";
 const AR = "https://artifactregistry.googleapis.com/v1";
 const STORAGE = "https://storage.googleapis.com/storage/v1";
 const CRM = "https://cloudresourcemanager.googleapis.com/v1";
-const PROJECT_ROLES = ["roles/cloudbuild.builds.editor", "roles/cloudsql.client"];
+const PROJECT_ROLES = ["roles/cloudbuild.builds.editor", CLOUD_SQL_CLIENT_ROLE];
 const QUEUE_LIMITS = {
   rateLimits: { maxDispatchesPerSecond: 5, maxConcurrentDispatches: 4 },
   retryConfig: {
@@ -302,7 +308,7 @@ export function createM12GcpProvider({
         ...context,
         ...n,
         adminPassword,
-        connection: `${project}:${REGION}:${n.sql}`,
+        connection: cloudSqlConnection(project, REGION, n.sql),
         projectNumber,
         queuePath: `projects/${project}/locations/${REGION}/queues/${n.queue}`,
       };
@@ -541,7 +547,7 @@ export function createM12GcpProvider({
             timeout: "60s",
             maxInstanceRequestConcurrency: 4,
             scaling: { minInstanceCount: 0, maxInstanceCount: 2 },
-            volumes: [{ name: "cloudsql", cloudSqlInstance: { instances: [context.connection] } }],
+            volumes: cloudSqlVolumes(context.connection),
             containers: [
               {
                 image,
@@ -557,7 +563,7 @@ export function createM12GcpProvider({
                   },
                 ],
                 resources: { limits: { cpu: "1", memory: "512Mi" }, cpuIdle: true },
-                volumeMounts: [{ name: "cloudsql", mountPath: "/cloudsql" }],
+                volumeMounts: cloudSqlVolumeMounts(),
               },
             ],
           },

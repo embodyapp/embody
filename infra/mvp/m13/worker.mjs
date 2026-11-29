@@ -3,7 +3,6 @@
 // (Google adapters), per-app databases and framework migrations on the run's Cloud SQL instance
 // through the provisioner role, health checks with the worker's own identity, and the candidate
 // sweep. Woken only by the controller queue's OIDC tasks, as in M12. No fault injection.
-import { URL } from "node:url";
 import { platformInvokerVerifier } from "../../../packages/auth/dist/index.js";
 import {
   BuildAdmission,
@@ -17,6 +16,7 @@ import {
   ReleaseStages,
   appResourceNames,
   cloudRunHealthProbe,
+  cloudSqlDatabase,
   createDeploymentWorker,
 } from "../../../packages/gateway/dist/index.js";
 import { cloudTasksQueue } from "../../../packages/host/dist/index.js";
@@ -38,29 +38,27 @@ const required = [
   "EMBODY_SQL_CONNECTION",
   "EMBODY_M13_PLATFORM",
   "EMBODY_M13_PROJECT_NUMBER",
-  "EMBODY_M13_SQL_INSTANCE",
   "EMBODY_M13_WAKE_SERVICE",
 ];
 for (const name of required) if (!env[name]) throw new Error(`Missing ${name}`);
 if (!/^[a-z][a-z0-9-]+:us-central1:embody-test-[a-z0-9-]+$/.test(env.EMBODY_SQL_CONNECTION))
   throw new Error("Approved SQL connection required");
-const socket = `/cloudsql/${env.EMBODY_SQL_CONNECTION}`;
-const viaSocket = (value) => {
-  const dsn = new URL(value);
-  if (env.EMBODY_SQL_SOCKET !== "false") dsn.searchParams.set("host", socket);
-  return dsn.href;
-};
+// PD2: every Cloud SQL specific (socket, volume, connector IAM) comes from the adapter.
+const sql = cloudSqlDatabase({
+  connection: env.EMBODY_SQL_CONNECTION,
+  platformSocket: env.EMBODY_SQL_SOCKET !== "false",
+});
 const platform = JSON.parse(env.EMBODY_M13_PLATFORM);
 const project = env.EMBODY_SQL_CONNECTION.split(":")[0];
 const recipe = JSON.parse(env.EMBODY_M12_RECIPE);
-const store = new PostgresGatewayStore(viaSocket(env.EMBODY_PLATFORM_URL));
+const store = new PostgresGatewayStore(sql.connectionUrl(env.EMBODY_PLATFORM_URL, "runtime"));
 const builds = new CloudBuildProvider({ recipe, timeoutMs: 15_000 });
 const google = new GoogleReleaseProvider({
   project,
   region: "us-central1",
   projectNumber: env.EMBODY_M13_PROJECT_NUMBER,
   prefix: platform.prefix,
-  sqlInstance: env.EMBODY_M13_SQL_INSTANCE,
+  database: sql,
   wakeService: env.EMBODY_M13_WAKE_SERVICE,
 });
 const migrations = STORAGE_MIGRATIONS.map((m) => ({
@@ -70,8 +68,8 @@ const migrations = STORAGE_MIGRATIONS.map((m) => ({
   ...(m.readerFloor !== undefined ? { readerFloor: m.readerFloor } : {}),
 }));
 const database = new PostgresAppDatabase({
-  provisionerUrl: viaSocket(env.EMBODY_PROVISIONER_URL),
-  runtimeHost: socket,
+  provisionerUrl: env.EMBODY_PROVISIONER_URL,
+  provider: sql,
   migrations,
   runtimeFunctions: STORAGE_RUNTIME_FUNCTIONS,
 });
@@ -96,7 +94,7 @@ const controller = new DeploymentController({
     }),
   }),
   stages: new ReleaseStages({
-    platform: { ...platform, cloudSqlConnection: env.EMBODY_SQL_CONNECTION },
+    platform: { ...platform, database: sql },
     candidates: google,
     identities: google,
     database,

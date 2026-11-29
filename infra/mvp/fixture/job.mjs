@@ -3,6 +3,11 @@ import { setTimeout as delay } from "node:timers/promises";
 import { operator, loadPrivate } from "./bootstrap.mjs";
 import { fixtureConfigDigest } from "../../../scripts/probe-m05-runtime.mjs";
 import { servingInventory } from "./inventory.mjs";
+import {
+  cloudSqlConnection,
+  cloudSqlVolumeMounts,
+  cloudSqlVolumes,
+} from "../database/cloud-sql.mjs";
 async function main() {
   if (
     process.env.EMBODY_MVP_CLOUD_BUDGET_APPROVED !== "true" ||
@@ -211,16 +216,11 @@ async function main() {
           }),
       timeout: phase === "watch-removal" ? "600s" : "300s",
       maxRetries: 0,
-      volumes: [
-        {
-          name: "cloudsql",
-          cloudSqlInstance: { instances: [`${project}:${region}:${prefix}-postgres`] },
-        },
-      ],
+      volumes: cloudSqlVolumes(cloudSqlConnection(project, region, `${prefix}-postgres`)),
       containers: [
         {
           image: data.image,
-          volumeMounts: [{ name: "cloudsql", mountPath: "/cloudsql" }],
+          volumeMounts: cloudSqlVolumeMounts(),
           args: [mode],
           resources: { limits: { cpu: "1", memory: "512Mi" } },
           env,

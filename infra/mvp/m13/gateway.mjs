@@ -5,11 +5,11 @@
 // also sets EMBODY_SOURCE_BUCKET and EMBODY_SOURCE_SIGNER: the M10 source routes on GCS (signed
 // create-only uploads through the signer's signBlob, verification with the gateway's identity),
 // so the packed CLI uploads through the gateway like a user. M13 runs leave them unset.
-import { URL } from "node:url";
 import {
   GcsSourceObjectStore,
   PostgresGatewayStore,
   cloudRunInvocationToken,
+  cloudSqlDatabase,
   createWorkspaceGateway,
   hostedSigningIdentity,
 } from "../../../packages/gateway/dist/index.js";
@@ -29,9 +29,12 @@ for (const name of [
   "EMBODY_M12_INVOKER",
 ])
   if (!env[name]) throw new Error(`Missing ${name}`);
-const dsn = new URL(env.GATEWAY_PLATFORM_DATABASE_URL);
-dsn.searchParams.set("host", `/cloudsql/${env.EMBODY_SQL_CONNECTION}`);
-const store = new PostgresGatewayStore(dsn.href);
+const store = new PostgresGatewayStore(
+  cloudSqlDatabase({ connection: env.EMBODY_SQL_CONNECTION }).connectionUrl(
+    env.GATEWAY_PLATFORM_DATABASE_URL,
+    "runtime",
+  ),
+);
 const gateway = createWorkspaceGateway({
   store,
   token: await hostedSigningIdentity({

@@ -5,7 +5,12 @@
 import { createRequire } from "node:module";
 import { URL } from "node:url";
 import { STORAGE_MIGRATIONS, STORAGE_RUNTIME_FUNCTIONS } from "@embody/storage";
-import { CandidateSweep, PostgresAppDatabase, ReleaseStages } from "../../dist/index.js";
+import {
+  CandidateSweep,
+  PostgresAppDatabase,
+  ReleaseStages,
+  databaseProviderFromConfig,
+} from "../../dist/index.js";
 
 const { Pool } = createRequire(import.meta.url)("pg");
 const quiet = (pool) => {
@@ -185,6 +190,10 @@ export function appDatabase(provisionerUrl, afterMigration = async () => undefin
   const database = new PostgresAppDatabase({
     provisionerUrl,
     runtimeHost: url.host,
+    // PD2 live qualification: the configured adapter (e.g. Neon pooled/direct endpoints).
+    ...(process.env.EMBODY_DATABASE_PROVIDER
+      ? { provider: databaseProviderFromConfig(process.env) }
+      : {}),
     migrations,
     runtimeFunctions: STORAGE_RUNTIME_FUNCTIONS,
   });

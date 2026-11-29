@@ -190,6 +190,28 @@ export {
   cloudRunHealthProbe,
   type GoogleReleaseProviderOptions,
 } from "./cloud-release.js";
+export {
+  DatabaseProviderConfigError,
+  postgresDatabase,
+  type ConditionedProjectGrant,
+  type DatabaseAttachment,
+  type DatabaseConnectionUse,
+  type DatabaseProvider,
+  type DatabaseVolume,
+  type DatabaseVolumeMount,
+  type ProjectIamWriter,
+} from "./database-provider.js";
+export {
+  CLOUD_SQL_CLIENT_ROLE,
+  cloudSqlAttachment,
+  cloudSqlDatabase,
+  cloudSqlInstanceCondition,
+  cloudSqlSocket,
+  parseCloudSqlConnection,
+  type CloudSqlDatabaseOptions,
+} from "./database-cloud-sql.js";
+export { neonDatabase, neonEndpoints, type NeonDatabaseOptions } from "./database-neon.js";
+export { databaseProviderFromConfig } from "./database-config.js";
 export { registerDeploymentRoutes, type DeploymentRouteOptions } from "./deployment-routes.js";
 export { hostedSigningIdentity } from "./identity.js";
 export { cloudRunInvocationToken, type CloudRunInvocationOptions } from "./cloud-run.js";

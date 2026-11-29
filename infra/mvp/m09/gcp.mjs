@@ -30,6 +30,12 @@ import {
   releaseStatements,
   stormLimitStatements,
 } from "./sql.mjs";
+import {
+  CLOUD_SQL_CLIENT_ROLE,
+  CLOUD_SQL_PROXY_ENV,
+  cloudSqlConnection,
+  cloudSqlInstanceResource,
+} from "../database/cloud-sql.mjs";
 const exec = promisify(execFile);
 const { fetch, AbortSignal, AbortController, Response } = globalThis;
 const MARKER = "embody-m09-qualification";
@@ -313,7 +319,7 @@ export function createGcpProvider({
         signerSecret: baseline.secret_names.signer,
         otherAppSecret: `projects/${project}/secrets/${fixture.other.databaseSecret}`,
         gatewayEmail: baseline.identities.gateway,
-        sqlInstance: `projects/${project}/instances/${prefix}-postgres`,
+        sqlInstance: cloudSqlInstanceResource(project, `${prefix}-postgres`),
       };
       return fixture;
     },
@@ -593,7 +599,7 @@ export function createGcpProvider({
    * port). Fixture roles/databases are created with random passwords and dropped afterwards.
    */
   async function qualifySql(fixture) {
-    const proxyBinary = process.env.EMBODY_CLOUD_SQL_PROXY;
+    const proxyBinary = process.env[CLOUD_SQL_PROXY_ENV];
     if (!proxyBinary)
       throw new Error("EMBODY_CLOUD_SQL_PROXY (Cloud SQL Auth Proxy binary) required");
     const port = 55000 + (Number.parseInt(fixture.runId.slice(0, 4), 16) % 900);
@@ -603,7 +609,7 @@ export function createGcpProvider({
         `--port=${port}`,
         "--address=127.0.0.1",
         ...(credentials === "gcloud" ? ["--gcloud-auth"] : []),
-        `${project}:${region}:${prefix}-postgres`,
+        cloudSqlConnection(project, region, `${prefix}-postgres`),
       ],
       { stdio: "ignore" },
     );
@@ -751,7 +757,7 @@ export function createGcpProvider({
     if (!add && bindings.length === (policy.bindings ?? []).length) return;
     if (add)
       bindings.push({
-        role: "roles/cloudsql.client",
+        role: CLOUD_SQL_CLIENT_ROLE,
         members: [`serviceAccount:${email}`],
         condition: {
           title,

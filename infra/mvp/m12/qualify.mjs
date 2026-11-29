@@ -9,6 +9,7 @@ import { randomBytes } from "node:crypto";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { CLOUD_SQL_CLIENT_ROLE } from "../database/cloud-sql.mjs";
 
 export const M12_LIMITS = Object.freeze({
   /** Proposed one-off live budget; usable only with the owner's explicit approval. */
@@ -98,7 +99,7 @@ export function evaluateWorkerBindings(bindings) {
     "logsBucket:roles/storage.objectAdmin",
     "outputBucket:roles/storage.objectAdmin",
     "project:roles/cloudbuild.builds.editor",
-    "project:roles/cloudsql.client",
+    `project:${CLOUD_SQL_CLIENT_ROLE}`,
     "queue:roles/cloudtasks.enqueuer",
     "reader:roles/iam.serviceAccountTokenCreator",
     "secret:roles/secretmanager.secretAccessor",
