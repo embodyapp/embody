@@ -102,15 +102,32 @@ async function vitestCounts(file) {
   }
 }
 
-export async function qualifyNeon({ cold = 0, evidenceDir } = {}) {
+/**
+ * `rehearsal`: dry-run the whole flow (bootstrap, suites, teardown) against a local PostgreSQL 16
+ * whose `ownerUrl` role is a non-superuser with CREATEDB CREATEROLE, like Neon's project owner,
+ * through the plain adapter and without TLS. Used before spending on, or touching, a project.
+ */
+export async function qualifyNeon({ cold = 0, evidenceDir, rehearsal } = {}) {
   const gateway = await import("../../../packages/gateway/dist/index.js");
   const { Client } = createRequire(new URL("packages/storage/package.json", pathToFileURL(ROOT)))(
     "pg",
   );
-  const owner = new URL(await ownerUrl());
-  const { direct, pooled } = gateway.neonEndpoints(owner.hostname);
-  const endpointId = direct.split(".")[0];
-  const neon = gateway.neonDatabase({ host: direct });
+  const owner = new URL(rehearsal?.ownerUrl ?? (await ownerUrl()));
+  const { direct, pooled } = rehearsal
+    ? { direct: owner.host, pooled: owner.host }
+    : gateway.neonEndpoints(owner.hostname);
+  const endpointId = rehearsal ? "ep-local-rehearsal" : direct.split(".")[0];
+  const neon = rehearsal
+    ? gateway.postgresDatabase({ runtimeHost: direct })
+    : gateway.neonDatabase({ host: direct });
+  const adapterEnv = rehearsal
+    ? { EMBODY_DATABASE_PROVIDER: "postgres", EMBODY_DATABASE_RUNTIME_HOST: direct }
+    : {
+        EMBODY_DATABASE_PROVIDER: "neon",
+        EMBODY_NEON_HOST: direct,
+        // Every pg connection (fixtures building URLs from a host only) negotiates verified TLS.
+        PGSSLMODE: "verify-full",
+      };
   const maintenance = owner.pathname.slice(1) || "neondb";
   const ownerDirect = neon.connectionUrl(owner.href, "migration");
   const passwords = Object.fromEntries(
@@ -143,19 +160,62 @@ export async function qualifyNeon({ cold = 0, evidenceDir } = {}) {
         await client.query("SELECT rolname FROM pg_roles WHERE rolname LIKE 'embody%' ORDER BY 1")
       ).rows.map((r) => r.rolname),
     }));
+  /**
+   * Drops every `embody%` database and role in the dedicated project. Databases are dropped as
+   * their owner role (nobody here is a superuser): the per-app ones through the provisioner,
+   * which may `SET ROLE` to the owners it created, the fixture ones through the project owner,
+   * which may grant itself the fixture roles it created. Errors on one object do not stop the rest.
+   */
   const teardown = async () => {
-    const { databases, roles } = await inventory();
-    await asOwner(maintenance, async (client) => {
-      for (const database of databases)
+    const quote = (name) => `"${name.replaceAll('"', '""')}"`;
+    const sweep = async (client) => {
+      const databases = (
         await client.query(
-          `DROP DATABASE IF EXISTS "${database.replaceAll('"', '""')}" WITH (FORCE)`,
-        );
-      for (const role of roles) {
-        // Shared-catalog leftovers (memberships, role settings) go with the role itself.
-        await client.query(`DROP OWNED BY "${role.replaceAll('"', '""')}"`).catch(() => undefined);
-        await client.query(`DROP ROLE IF EXISTS "${role.replaceAll('"', '""')}"`);
+          "SELECT datname, pg_get_userbyid(datdba) AS owner FROM pg_database WHERE datname LIKE 'embody%'",
+        )
+      ).rows;
+      for (const { datname, owner } of databases) {
+        await client.query(`GRANT ${quote(owner)} TO CURRENT_USER`).catch(() => undefined);
+        try {
+          await client.query(`SET ROLE ${quote(owner)}`);
+          await client.query(`DROP DATABASE IF EXISTS ${quote(datname)} WITH (FORCE)`);
+        } catch {
+          // Not this identity's to drop; the other pass handles it.
+        } finally {
+          await client.query("RESET ROLE").catch(() => undefined);
+        }
       }
+      const roles = (
+        await client.query(
+          "SELECT rolname FROM pg_roles WHERE rolname LIKE 'embody%' AND rolname <> current_user ORDER BY rolname = $1, rolname",
+          [PROVISIONER],
+        )
+      ).rows;
+      for (const { rolname } of roles)
+        await client.query(`DROP ROLE IF EXISTS ${quote(rolname)}`).catch(() => undefined);
+    };
+    const exists = await asOwner(maintenance, async (client) => {
+      const found =
+        (await client.query("SELECT 1 FROM pg_roles WHERE rolname = $1", [PROVISIONER])).rowCount >
+        0;
+      // A leftover provisioner from an interrupted run gets this run's password.
+      if (found)
+        await client.query(`ALTER ROLE ${PROVISIONER} PASSWORD '${passwords[PROVISIONER]}'`);
+      return found;
     });
+    if (exists) {
+      const client = new Client({
+        connectionString: url(PROVISIONER, maintenance),
+        connectionTimeoutMillis: 30_000,
+      });
+      await client.connect();
+      try {
+        await sweep(client);
+      } finally {
+        await client.end().catch(() => undefined);
+      }
+    }
+    await asOwner(maintenance, sweep);
     return inventory();
   };
 
@@ -198,10 +258,7 @@ export async function qualifyNeon({ cold = 0, evidenceDir } = {}) {
       ...process.env,
       EMBODY_POSTGRES_PROVIDER: "neon",
       EMBODY_POSTGRES_PROVIDER_INSTANCE: endpointId,
-      EMBODY_DATABASE_PROVIDER: "neon",
-      EMBODY_NEON_HOST: direct,
-      // Every pg connection (fixtures building URLs from a host only) negotiates verified TLS.
-      PGSSLMODE: "verify-full",
+      ...adapterEnv,
       EMBODY_POSTGRES_MIGRATION_URL: url("embody_migrator", "embody_test"),
       EMBODY_POSTGRES_OTHER_URL: url("embody_other", "embody_other"),
       EMBODY_PLATFORM_MIGRATION_URL: url("embody_platform_migrator", "embody_platform"),
@@ -218,7 +275,7 @@ export async function qualifyNeon({ cold = 0, evidenceDir } = {}) {
       pooled: {
         EMBODY_POSTGRES_URL: url("embody_runtime", "embody_test", "runtime"),
         EMBODY_PLATFORM_URL: url("embody_platform_runtime", "embody_platform", "runtime"),
-        EMBODY_POSTGRES_HOST_ALIASES: `${pooled}=${direct}`,
+        EMBODY_POSTGRES_HOST_ALIASES: `${pooled.split(":")[0]}=${direct.split(":")[0]}`,
         EMBODY_NEON_POOLED: "true",
       },
     };
@@ -275,10 +332,13 @@ export async function qualifyNeon({ cold = 0, evidenceDir } = {}) {
     for (let index = 0; index < 10; index++) {
       const started = performance.now();
       await new Promise((resolve, reject) => {
-        const socket = tcp({ host: direct, port: 5432 }, () => {
-          socket.end();
-          resolve();
-        });
+        const socket = tcp(
+          { host: direct.split(":")[0], port: Number(direct.split(":")[1] ?? 5432) },
+          () => {
+            socket.end();
+            resolve();
+          },
+        );
         socket.on("error", reject);
       });
       rtt.push(performance.now() - started);
@@ -326,7 +386,10 @@ export async function qualifyNeon({ cold = 0, evidenceDir } = {}) {
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const cold = Number(/^--cold=(\d+)$/.exec(process.argv[2] ?? "")?.[1] ?? 0);
-  qualifyNeon({ cold })
+  const rehearsal = process.env.EMBODY_NEON_REHEARSAL_OWNER_URL
+    ? { ownerUrl: process.env.EMBODY_NEON_REHEARSAL_OWNER_URL }
+    : undefined;
+  qualifyNeon({ cold, rehearsal })
     .then((report) => {
       console.log(JSON.stringify({ message: "embody.pd2.neonQualification", ...report }, null, 2));
       if (!report.pass) process.exitCode = 1;
