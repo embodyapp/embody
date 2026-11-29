@@ -264,15 +264,22 @@ describe("M13 Google Cloud release adapter request shapes", () => {
     await expect(
       new GoogleReleaseProvider(options(fetcher)).ensureDatabaseClient(email, signal),
     ).rejects.toBeInstanceOf(ReleaseProviderError);
+    // A grant without a real condition is refused before any IAM call.
     await expect(
-      new GoogleReleaseProvider(options(fetcher)).addConditionedProjectMember(
-        {
-          role: "roles/cloudsql.client",
-          member: `serviceAccount:${email}`,
-          condition: { title: "t", expression: " " },
+      new GoogleReleaseProvider({
+        ...options(fetcher),
+        database: {
+          authorizeRuntime: (member, iam, s) =>
+            iam.addConditionedProjectMember(
+              {
+                role: "roles/editor",
+                member: `serviceAccount:${member}`,
+                condition: { title: "t", expression: " " },
+              },
+              s,
+            ),
         },
-        signal,
-      ),
+      }).ensureDatabaseClient(email, signal),
     ).rejects.toBeInstanceOf(ReleaseProviderError);
     expect(calls).toHaveLength(0);
   });

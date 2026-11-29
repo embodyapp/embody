@@ -12,7 +12,9 @@
 //   2. pooled endpoint for runtimes (migrations stay direct): storage and gateway-store again;
 // then samples warm connection latency (direct and pooled) and N cold-start connections (the
 // compute suspends after ~5 minutes idle; a cold start is evidenced by `pg_postmaster_start_time`).
-// Everything it created is dropped in `finally`, and an empty inventory is verified.
+// It refuses a project that is not dedicated and empty (fail closed, before creating or
+// dropping anything); everything it created is dropped in `finally`, and an empty inventory is
+// verified.
 import { spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { mkdir, readFile, stat } from "node:fs/promises";
@@ -69,8 +71,20 @@ function run(program, args, env) {
   return new Promise((resolve) => {
     // Child output is redacted again here (fixture URLs and passwords), whatever the child does.
     const child = spawn(program, args, { cwd: ROOT, env, stdio: ["ignore", "pipe", "pipe"] });
-    child.stdout.on("data", (chunk) => process.stdout.write(redact(chunk, env)));
-    child.stderr.on("data", (chunk) => process.stderr.write(redact(chunk, env)));
+    // Redact whole lines only, so a secret split across two chunks is still caught.
+    const lines = (stream, out) => {
+      let pending = "";
+      stream.on("data", (chunk) => {
+        pending += chunk;
+        const end = pending.lastIndexOf("\n");
+        if (end < 0) return;
+        out.write(redact(pending.slice(0, end + 1), env));
+        pending = pending.slice(end + 1);
+      });
+      stream.on("end", () => pending && out.write(redact(pending, env)));
+    };
+    lines(child.stdout, process.stdout);
+    lines(child.stderr, process.stderr);
     child.on("close", (code) => resolve(code ?? 1));
     child.on("error", () => resolve(1));
   });
@@ -219,7 +233,26 @@ export async function qualifyNeon({ cold = 0, evidenceDir, rehearsal } = {}) {
     return inventory();
   };
 
-  const results = { endpoint: endpointId, region: direct.split(".").slice(1, -2).join(".") };
+  // Fail closed: only a DEDICATED, empty project is qualified, because teardown drops every
+  // `embody%` database and role. A project holding a switched production platform (same
+  // names) or any other user database is refused before anything is created or dropped.
+  const found = await inventory();
+  const others = await asOwner(maintenance, async (client) =>
+    (
+      await client.query(
+        "SELECT datname FROM pg_database WHERE NOT datistemplate AND datname <> ALL($1::text[])",
+        [[maintenance, "postgres"]],
+      )
+    ).rows.map((row) => row.datname),
+  );
+  if (found.databases.length || found.roles.length || others.length)
+    throw new Error(
+      "Refusing: the Neon project is not a dedicated empty qualification project (it has databases or embody roles)",
+    );
+  const results = {
+    endpoint: endpointId,
+    region: rehearsal ? "local" : direct.split(".").slice(1, -2).join("."),
+  };
   const evidence = evidenceDir ?? join(ROOT, ".artifacts/neon");
   try {
     results.ownerRole = await asOwner(maintenance, async (client) => ({
@@ -232,7 +265,6 @@ export async function qualifyNeon({ cold = 0, evidenceDir, rehearsal } = {}) {
         (await client.query("SELECT current_setting('server_version_num') AS v")).rows[0].v,
       ),
     }));
-    results.leftoversAtStart = await teardown();
     // Fixture: the M03 layout (as on Cloud SQL in M09) without connection limits while suites
     // run, plus the M13 provisioner (CREATEDB CREATEROLE, no BYPASSRLS, no data access).
     await asOwner(maintenance, async (client) => {
@@ -265,6 +297,12 @@ export async function qualifyNeon({ cold = 0, evidenceDir, rehearsal } = {}) {
       EMBODY_PROVISIONER_URL: url(PROVISIONER, maintenance),
     };
     delete base.EMBODY_POSTGRES_TEST_CONTAINER;
+    if (rehearsal) {
+      // A local server is identified by its container, never as a Neon endpoint.
+      delete base.EMBODY_POSTGRES_PROVIDER;
+      delete base.EMBODY_POSTGRES_PROVIDER_INSTANCE;
+      base.EMBODY_POSTGRES_TEST_CONTAINER = rehearsal.container;
+    }
     delete base.EMBODY_NEON_ENV_FILE;
     const modes = {
       direct: {
@@ -289,6 +327,25 @@ export async function qualifyNeon({ cold = 0, evidenceDir, rehearsal } = {}) {
         storage: { exit: storage, ...(await gate(directory, "postgres")) },
         gatewayStore: { exit: store, ...(await gate(directory, "gateway-store")) },
       };
+      // The hosted app runtime's own pool (hosted profile: startup timeouts, max 5) booting
+      // 20 times concurrently on this endpoint, as `createAppHost` does in Cloud Run.
+      const hostReport = join(directory, "hosted.json");
+      const hosted = await run(
+        "pnpm",
+        [
+          "--filter",
+          "@embody/host",
+          "exec",
+          "vitest",
+          "run",
+          "test/request-only-postgres.test.ts",
+          "--reporter=default",
+          "--reporter=json",
+          `--outputFile=${hostReport}`,
+        ],
+        { ...env, EMBODY_POSTGRES_REQUIRED: "true" },
+      );
+      results[mode].hostedApps = { exit: hosted, counts: await vitestCounts(hostReport) };
       if (mode === "direct") {
         // M13 per-app databases, roles, credentials and migrations through the Neon adapter
         // (provisioning on the direct endpoint, app runtimes on the pooled one).
@@ -379,6 +436,12 @@ export async function qualifyNeon({ cold = 0, evidenceDir, rehearsal } = {}) {
     results.direct?.appDatabases?.counts?.skipped === 0 &&
     ok(results.pooled?.storage) &&
     ok(results.pooled?.gatewayStore) &&
+    ["direct", "pooled"].every(
+      (mode) =>
+        results[mode]?.hostedApps?.exit === 0 &&
+        results[mode]?.hostedApps?.counts?.passed > 0 &&
+        results[mode]?.hostedApps?.counts?.skipped === 0,
+    ) &&
     results.inventoryAfterTeardown?.databases?.length === 0 &&
     results.inventoryAfterTeardown?.roles?.length === 0;
   return results;
@@ -387,7 +450,10 @@ export async function qualifyNeon({ cold = 0, evidenceDir, rehearsal } = {}) {
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const cold = Number(/^--cold=(\d+)$/.exec(process.argv[2] ?? "")?.[1] ?? 0);
   const rehearsal = process.env.EMBODY_NEON_REHEARSAL_OWNER_URL
-    ? { ownerUrl: process.env.EMBODY_NEON_REHEARSAL_OWNER_URL }
+    ? {
+        ownerUrl: process.env.EMBODY_NEON_REHEARSAL_OWNER_URL,
+        container: process.env.EMBODY_NEON_REHEARSAL_CONTAINER,
+      }
     : undefined;
   qualifyNeon({ cold, rehearsal })
     .then((report) => {
