@@ -424,10 +424,23 @@ export class McpHttpHandler<TContext> {
               });
           } else if (event.type === "result") {
             const result = mcpResult(event.value, event.requestId);
-            terminal =
-              supportsApps() && entry.view !== undefined && pinned(entry) && structured(event.value)
-                ? { ...result, structuredContent: event.value }
-                : result;
+            if (stateless) {
+              // Stateless (hosted) contract: object results carry structuredContent. Apps
+              // capability cannot be negotiated without a session, so views never apply.
+              terminal = result;
+            } else {
+              // Stateful contract: structuredContent only for an Apps host with the pinned view,
+              // so ordinary clients see an unchanged text result (GenUI).
+              const plain: CallToolResult = { ...result };
+              delete plain.structuredContent;
+              terminal =
+                supportsApps() &&
+                entry.view !== undefined &&
+                pinned(entry) &&
+                structured(event.value)
+                  ? { ...plain, structuredContent: event.value }
+                  : plain;
+            }
           } else {
             terminal = mcpErrorResult(event);
           }

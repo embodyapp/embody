@@ -27,6 +27,8 @@ See the [gateway guide](https://github.com/embodyapp/embody/blob/main/docs/guide
 
 ## Experimental GenUI resource broker
 
+The broker requires `mcp: { sessionMode: "stateful" }`. The default `stateless` mode, which the hosted profile uses, serves each MCP request on a fresh server, so a client's MCP Apps capability from `initialize` is not available to later calls; it advertises tools only, and object results carry `structuredContent`. Stateful mode keeps SDK sessions (use session affinity behind several replicas) and force-closes their streams on shutdown.
+
 Negotiated MCP Apps clients can discover and read static `ui://` resources for currently authorized presented actions through `/mcp` or `/mcp/:appId`. Resource reads use the registered application's exact manifest generation and integrity. The broker preserves the initiating organization, actor ID and actor type, but issues a separate ≤60-second application-audience credential containing only the reserved resource scope, no roles, and the exact signed URI/generation purpose. Client credentials and unrelated principal metadata are not forwarded as resource grants. Resource credentials cannot execute domain actions.
 
 The broker forbids redirects, limits response bodies to 8 MiB, validates the transport URI/MIME and static resource JSON/integrity, and rechecks registration health/generation/authorization before delivery. `resourceTimeoutMs` defaults to 10,000 and accepts integers from 1 to 30,000. Provider failures return value-free MCP errors and do not alter ordinary action output. General gateway token options also accept `ttlSeconds` from 1 to 300; ordinary tokens retain the 300-second default.

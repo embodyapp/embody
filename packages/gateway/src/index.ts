@@ -246,6 +246,7 @@ import {
   McpHttpHandler,
   type McpCatalogEntry,
   type McpExecutionEvent,
+  type McpHttpOptions,
 } from "@embody/mcp";
 
 export {
@@ -668,6 +669,14 @@ export interface GatewayOptions {
      * is deprecated; it will be removed in a future release.
      */
     readonly actor?: McpActorMode;
+    /**
+     * `stateless` (default) serves every MCP request on a fresh server with no replica-local
+     * session, as the hosted profile requires (scale to zero, no sticky sessions). It advertises
+     * tools only. `stateful` keeps SDK sessions so a client's MCP Apps capability, negotiated at
+     * `initialize`, applies to later calls; it enables GenUI views and resources and needs
+     * session affinity behind more than one replica.
+     */
+    readonly sessionMode?: "stateless" | "stateful";
   };
 }
 function bearer(value: string | undefined): string {
@@ -734,10 +743,14 @@ export function createGateway(options: GatewayOptions): FastifyInstance {
   const resourceTimeoutMs = options.resourceTimeoutMs ?? 10_000;
   if (!Number.isInteger(resourceTimeoutMs) || resourceTimeoutMs < 1 || resourceTimeoutMs > 30_000)
     throw new Error("Gateway resource timeout is invalid");
+  const mcpSessionMode = options.mcp?.sessionMode ?? "stateless";
   const app = Fastify({
     bodyLimit: 1_048_576,
     requestTimeout: requestTimeoutMs,
     connectionTimeout: requestTimeoutMs,
+    // Stateful MCP sessions hold SSE streams that no request controller owns, so shutdown must
+    // force-close them. Stateless mode keeps the default so in-flight dispatches can drain.
+    ...(mcpSessionMode === "stateful" ? { forceCloseConnections: true } : {}),
   });
   const audit = options.audit ?? new MemoryAuditLog();
   const fetcher = boundedFetch(options.fetch ?? fetch, options.actionTimeoutMs);
@@ -1027,85 +1040,91 @@ export function createGateway(options: GatewayOptions): FastifyInstance {
     app.log.warn(
       "mcp.actor 'token' is deprecated: MCP calls keep the credential's actor type, so agent-only guardrails do not apply to human credentials",
     );
+  const readResource: McpHttpOptions<Principal>["readResource"] = async (
+    principal,
+    entry,
+    signal,
+  ) => {
+    const view = entry.view;
+    if (!view || !entry.generation) throw new NotFoundError();
+    const authorize = () => {
+      const registered = options.registry.get(entry.appId);
+      const current = catalogFor(principal, entry.appId).find(
+        (candidate) =>
+          candidate.target === entry.target &&
+          candidate.generation === entry.generation &&
+          candidate.view?.resourceUri === view.resourceUri &&
+          candidate.view.integrity === view.integrity,
+      );
+      if (
+        !registered ||
+        registered.status !== "healthy" ||
+        registered.generation !== entry.generation ||
+        !current
+      )
+        throw new NotFoundError();
+      return registered;
+    };
+    const registered = authorize();
+    // Hosted promotion generations are counters; the app pins resources to its manifest hash.
+    const resourceGeneration = createHash("sha256")
+      .update(stableStringify(registered.manifest))
+      .digest("hex");
+    const token = await issueGatewayToken(
+      {
+        ...principal,
+        roles: [],
+        scopes: [GENUI_RESOURCE_READ_SCOPE],
+        metadata: { genuiResource: { uri: view.resourceUri, generation: resourceGeneration } },
+      },
+      entry.appId,
+      randomUUID(),
+      { ...options.token, ttlSeconds: Math.min(options.token.ttlSeconds ?? 60, 60) },
+    );
+    const readSignal = AbortSignal.any([signal, AbortSignal.timeout(resourceTimeoutMs)]);
+    const response = await fetcher(new URL("/genui/resources/read", registered.endpoint), {
+      method: "POST",
+      redirect: "error",
+      signal: readSignal,
+      headers: {
+        "x-gateway-auth": `Bearer ${token}`,
+        "content-type": "application/json",
+        accept: "application/json",
+      },
+      body: JSON.stringify({
+        protocolVersion: 1,
+        uri: view.resourceUri,
+        generation: resourceGeneration,
+      }),
+    });
+    if (!response.ok) {
+      await response.body?.cancel();
+      throw new UnavailableError();
+    }
+    const value: unknown = JSON.parse(await boundedResourceText(response, readSignal));
+    if (
+      value === null ||
+      typeof value !== "object" ||
+      Array.isArray(value) ||
+      !("uri" in value) ||
+      !("mimeType" in value) ||
+      value.mimeType !== GENUI_MIME_TYPE
+    )
+      throw new UnavailableError();
+    const { uri, ...artifact } = value;
+    if (uri !== view.resourceUri) throw new UnavailableError();
+    const resource = parseGenUiResourceJson(JSON.stringify(artifact));
+    if (readSignal.aborted || genUiResourceIntegrity(resource) !== view.integrity)
+      throw new UnavailableError();
+    authorize();
+    return resource;
+  };
   const mcp = new McpHttpHandler<Principal>({
-    sessionMode: "stateless",
+    sessionMode: mcpSessionMode,
     catalog: catalogFor,
     execute: remoteEvents,
-    readResource: async (principal, entry, signal) => {
-      const view = entry.view;
-      if (!view || !entry.generation) throw new NotFoundError();
-      const authorize = () => {
-        const registered = options.registry.get(entry.appId);
-        const current = catalogFor(principal, entry.appId).find(
-          (candidate) =>
-            candidate.target === entry.target &&
-            candidate.generation === entry.generation &&
-            candidate.view?.resourceUri === view.resourceUri &&
-            candidate.view.integrity === view.integrity,
-        );
-        if (
-          !registered ||
-          registered.status !== "healthy" ||
-          registered.generation !== entry.generation ||
-          !current
-        )
-          throw new NotFoundError();
-        return registered;
-      };
-      const registered = authorize();
-      // Hosted promotion generations are counters; the app pins resources to its manifest hash.
-      const resourceGeneration = createHash("sha256")
-        .update(stableStringify(registered.manifest))
-        .digest("hex");
-      const token = await issueGatewayToken(
-        {
-          ...principal,
-          roles: [],
-          scopes: [GENUI_RESOURCE_READ_SCOPE],
-          metadata: { genuiResource: { uri: view.resourceUri, generation: resourceGeneration } },
-        },
-        entry.appId,
-        randomUUID(),
-        { ...options.token, ttlSeconds: Math.min(options.token.ttlSeconds ?? 60, 60) },
-      );
-      const readSignal = AbortSignal.any([signal, AbortSignal.timeout(resourceTimeoutMs)]);
-      const response = await fetcher(new URL("/genui/resources/read", registered.endpoint), {
-        method: "POST",
-        redirect: "error",
-        signal: readSignal,
-        headers: {
-          "x-gateway-auth": `Bearer ${token}`,
-          "content-type": "application/json",
-          accept: "application/json",
-        },
-        body: JSON.stringify({
-          protocolVersion: 1,
-          uri: view.resourceUri,
-          generation: resourceGeneration,
-        }),
-      });
-      if (!response.ok) {
-        await response.body?.cancel();
-        throw new UnavailableError();
-      }
-      const value: unknown = JSON.parse(await boundedResourceText(response, readSignal));
-      if (
-        value === null ||
-        typeof value !== "object" ||
-        Array.isArray(value) ||
-        !("uri" in value) ||
-        !("mimeType" in value) ||
-        value.mimeType !== GENUI_MIME_TYPE
-      )
-        throw new UnavailableError();
-      const { uri, ...artifact } = value;
-      if (uri !== view.resourceUri) throw new UnavailableError();
-      const resource = parseGenUiResourceJson(JSON.stringify(artifact));
-      if (readSignal.aborted || genUiResourceIntegrity(resource) !== view.integrity)
-        throw new UnavailableError();
-      authorize();
-      return resource;
-    },
+    // Apps capability is negotiated per session, so GenUI resources need stateful MCP.
+    ...(mcpSessionMode === "stateful" ? { readResource } : {}),
     rejectTool: (principal, name, scopedAppId) => {
       const requestId = randomUUID();
       const entry = createMcpCatalog(

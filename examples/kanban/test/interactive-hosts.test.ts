@@ -35,6 +35,8 @@ it("completes the real agent-principal Kanban journey through authenticated disc
       credentials: { kanban: "registration" },
     }),
     token: { issuer: "gateway", key },
+    // MCP Apps capability is negotiated per session; GenUI needs stateful MCP.
+    mcp: { sessionMode: "stateful" },
     auth: new AuthChain([
       apiKeyProvider([
         {

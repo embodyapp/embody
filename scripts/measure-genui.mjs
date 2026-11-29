@@ -301,6 +301,8 @@ const gateway = createGateway({
     credentials: { kanban: "measurement" },
   }),
   token: { issuer: "gateway", key },
+  // MCP Apps capability is negotiated per session; GenUI needs stateful MCP.
+  mcp: { sessionMode: "stateful" },
   auth: new AuthChain([
     apiKeyProvider([
       {
