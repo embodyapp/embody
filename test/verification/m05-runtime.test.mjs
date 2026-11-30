@@ -384,3 +384,36 @@ test("M05 runtime CLI fails before cloud access on missing approval and removes 
     await rm(directory, { recursive: true, force: true });
   }
 });
+
+test("PD2: a CONNECT denial relayed by a connection proxy as ERROR (Neon) is still a connect-stage denial", async () => {
+  for (const severity of ["FATAL", "ERROR"]) {
+    class ConnectDeniedClient {
+      async connect() {
+        throw Object.assign(new Error('permission denied for database "embody_platform"'), {
+          code: "42501",
+          severity,
+        });
+      }
+      async query() {}
+      async end() {}
+    }
+    await assert.rejects(
+      createRuntimeSqlProbe(ConnectDeniedClient)(ownDsn, config.databaseRole, "connect-only"),
+      (error) => error.code === "42501" && error.stage === "connect",
+    );
+  }
+  class NoticeClient {
+    async connect() {
+      throw Object.assign(new Error('permission denied for database "x"'), {
+        code: "42501",
+        severity: "WARNING",
+      });
+    }
+    async query() {}
+    async end() {}
+  }
+  await assert.rejects(
+    createRuntimeSqlProbe(NoticeClient)(ownDsn, config.databaseRole, "connect-only"),
+    (error) => error.stage === undefined,
+  );
+});

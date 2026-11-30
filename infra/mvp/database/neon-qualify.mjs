@@ -4,7 +4,7 @@
 //   node infra/mvp/database/neon-qualify.mjs [--cold=N]
 //
 // Reads the project owner's direct connection string from a mode-0600 env file
-// (`EMBODY_NEON_ENV_FILE`, default ~/.config/embody/neon-p2.env, key NEON_DIRECT_URL) and never
+// (`EMBODY_NEON_ENV_FILE`, default ~/.config/embody/neon-p2.env, key NEON_DIRECT_URL or DATABASE_URL) and never
 // prints it. It creates the M03 fixture roles/databases plus the M13 provisioner role with fresh
 // random passwords (kept in memory only), then runs, with zero skips required:
 //   1. direct endpoint: storage/RLS/role suite (test:postgres), gateway-store suite and the M13
@@ -44,6 +44,26 @@ const ROLES = [
   "embody_platform_runtime",
 ];
 const PROVISIONER = "embody_provisioner";
+const FIXTURE_DATABASES = ["embody_test", "embody_other", "embody_platform"];
+const MARKER = "embody-pd2-qualification";
+/**
+ * Teardown scope: fixture databases and roles carrying the qualification marker, and the
+ * per-app databases/roles the test fixtures create under their test-only resource prefixes
+ * (`emt`: M13 fixtures; `emd`: switch drill). A production platform's objects match neither
+ * (its prefix is not a test prefix, and nothing marks them), even under the same names.
+ * Per-app runtime roles carry credential markers, not this one, so they match by prefix only.
+ */
+export const qualificationObject = (name, note) =>
+  /^embody_(?:emt|emd)_a[a-z0-9]+(?:_[or])?$/u.test(name) ||
+  ([
+    ...FIXTURE_DATABASES,
+    "embody_migrator",
+    "embody_runtime",
+    "embody_platform_migrator",
+    "embody_platform_runtime",
+    PROVISIONER,
+  ].includes(name) &&
+    note === MARKER);
 
 export async function ownerUrl(env = process.env) {
   const file = env.EMBODY_NEON_ENV_FILE ?? join(homedir(), ".config/embody/neon-p2.env");
@@ -63,8 +83,10 @@ export async function ownerUrl(env = process.env) {
           .replace(/^['"]|['"]$/g, ""),
       ]),
   );
-  if (!values.NEON_DIRECT_URL) throw new Error("NEON_DIRECT_URL missing from the Neon env file");
-  return values.NEON_DIRECT_URL;
+  // NEON_DIRECT_URL, or DATABASE_URL as in the .env file Neon's console offers (direct form).
+  const value = values.NEON_DIRECT_URL ?? values.DATABASE_URL;
+  if (!value) throw new Error("NEON_DIRECT_URL (or DATABASE_URL) missing from the Neon env file");
+  return value;
 }
 
 function run(program, args, env) {
@@ -88,18 +110,6 @@ function run(program, args, env) {
     child.on("close", (code) => resolve(code ?? 1));
     child.on("error", () => resolve(1));
   });
-}
-async function gate(directory, name) {
-  try {
-    const report = JSON.parse(await readFile(join(directory, `${name}.json`), "utf8"));
-    return {
-      status: report.status,
-      counts: report.counts,
-      postgresVersion: report.postgresVersion ?? null,
-    };
-  } catch {
-    return { status: "missing", counts: null };
-  }
 }
 async function vitestCounts(file) {
   try {
@@ -185,9 +195,9 @@ export async function qualifyNeon({ cold = 0, evidenceDir, rehearsal } = {}) {
     const sweep = async (client) => {
       const databases = (
         await client.query(
-          "SELECT datname, pg_get_userbyid(datdba) AS owner FROM pg_database WHERE datname LIKE 'embody%'",
+          "SELECT datname, pg_get_userbyid(datdba) AS owner, shobj_description(oid, 'pg_database') AS note FROM pg_database WHERE datname LIKE 'embody%'",
         )
-      ).rows;
+      ).rows.filter(({ datname, note }) => qualificationObject(datname, note));
       for (const { datname, owner } of databases) {
         await client.query(`GRANT ${quote(owner)} TO CURRENT_USER`).catch(() => undefined);
         try {
@@ -201,10 +211,10 @@ export async function qualifyNeon({ cold = 0, evidenceDir, rehearsal } = {}) {
       }
       const roles = (
         await client.query(
-          "SELECT rolname FROM pg_roles WHERE rolname LIKE 'embody%' AND rolname <> current_user ORDER BY rolname = $1, rolname",
+          "SELECT rolname, shobj_description(oid, 'pg_authid') AS note FROM pg_roles WHERE rolname LIKE 'embody%' AND rolname <> current_user ORDER BY rolname = $1, rolname",
           [PROVISIONER],
         )
-      ).rows;
+      ).rows.filter(({ rolname, note }) => qualificationObject(rolname, note));
       for (const { rolname } of roles)
         await client.query(`DROP ROLE IF EXISTS ${quote(rolname)}`).catch(() => undefined);
     };
@@ -254,6 +264,35 @@ export async function qualifyNeon({ cold = 0, evidenceDir, rehearsal } = {}) {
     region: rehearsal ? "local" : direct.split(".").slice(1, -2).join("."),
   };
   const evidence = evidenceDir ?? join(ROOT, ".artifacts/neon");
+  // The suites' default 5 s test timeout assumes a local server; from the operator to a remote
+  // region every query pays a round trip, so remote runs allow more time per test.
+  const timeoutMs = rehearsal ? 5_000 : Number(process.env.EMBODY_NEON_TEST_TIMEOUT_MS ?? 120_000);
+  const timeouts = [`--testTimeout=${timeoutMs}`, `--hookTimeout=${timeoutMs}`];
+  results.testTimeoutMs = timeoutMs;
+  const suite = async (env, prepare, pkg, files, report, extra) => {
+    for (const script of prepare)
+      if ((await run(process.execPath, [script], env)) !== 0)
+        return { exit: 1, status: "failed", counts: null, failedAt: script };
+    const exit = await run(
+      "pnpm",
+      [
+        "--filter",
+        pkg,
+        "exec",
+        "vitest",
+        "run",
+        ...files,
+        ...timeouts,
+        "--reporter=default",
+        "--reporter=json",
+        `--outputFile=${report}`,
+      ],
+      { ...env, ...extra },
+    );
+    const counts = await vitestCounts(report);
+    const passed = exit === 0 && counts?.passed > 0 && !counts.failed && !counts.skipped;
+    return { exit, status: passed ? "passed" : "failed", counts };
+  };
   try {
     results.ownerRole = await asOwner(maintenance, async (client) => ({
       ...(
@@ -268,15 +307,29 @@ export async function qualifyNeon({ cold = 0, evidenceDir, rehearsal } = {}) {
     // Fixture: the M03 layout (as on Cloud SQL in M09) without connection limits while suites
     // run, plus the M13 provisioner (CREATEDB CREATEROLE, no BYPASSRLS, no data access).
     await asOwner(maintenance, async (client) => {
+      // Every object is marked right after it is created (a role by its creator; a database
+      // by its owner, which the bootstrap switches to next), so even an aborted bootstrap
+      // leaves only marked objects for teardown.
+      let created = null;
       for (const statement of bootstrapStatements(passwords, {
         ...SQL_LIMITS,
         runtimeConnectionLimit: -1,
         migratorConnectionLimit: -1,
-      }))
+      })) {
         await client.query(statement);
+        const role = /^CREATE ROLE "([a-z_]+)"/u.exec(statement)?.[1];
+        if (role) await client.query(`COMMENT ON ROLE "${role}" IS '${MARKER}'`);
+        const database = /^CREATE DATABASE "([a-z_]+)"/u.exec(statement)?.[1];
+        if (database) created = database;
+        else if (created && /^SET ROLE /u.test(statement)) {
+          await client.query(`COMMENT ON DATABASE "${created}" IS '${MARKER}'`);
+          created = null;
+        }
+      }
       await client.query(
         `CREATE ROLE ${PROVISIONER} LOGIN PASSWORD '${passwords[PROVISIONER]}' NOSUPERUSER CREATEDB CREATEROLE NOINHERIT NOBYPASSRLS`,
       );
+      await client.query(`COMMENT ON ROLE ${PROVISIONER} IS '${MARKER}'`);
     });
     for (const [database, statements] of Object.entries(schemaStatements()))
       await asOwner(database, async (client) => {
@@ -321,11 +374,29 @@ export async function qualifyNeon({ cold = 0, evidenceDir, rehearsal } = {}) {
       const directory = join(evidence, mode);
       await mkdir(directory, { recursive: true });
       const env = { ...base, ...extra, EMBODY_TEST_EVIDENCE_DIR: directory };
-      const storage = await run(process.execPath, ["scripts/test-postgres.mjs"], env);
-      const store = await run(process.execPath, ["scripts/test-gateway-store.mjs"], env);
       results[mode] = {
-        storage: { exit: storage, ...(await gate(directory, "postgres")) },
-        gatewayStore: { exit: store, ...(await gate(directory, "gateway-store")) },
+        // Same prerequisites, fixture preparation and test files as `test:postgres` and
+        // `test:gateway-store`, with timeouts sized for a remote server (`timeouts`).
+        storage: await suite(
+          env,
+          ["scripts/postgres-prerequisites.mjs", "scripts/prepare-postgres.mjs"],
+          "@embody/storage",
+          [
+            "test/postgres.test.ts",
+            "test/kernel-adapters.test.ts",
+            "test/request-only.postgres.test.ts",
+          ],
+          join(directory, "storage.json"),
+          { EMBODY_POSTGRES_REQUIRED: "true", EMBODY_POSTGRES_SKIP_SCHEMA: "true" },
+        ),
+        gatewayStore: await suite(
+          env,
+          ["scripts/platform-prerequisites.mjs", "scripts/prepare-platform.mjs"],
+          "@embody/gateway",
+          ["test/postgres-store.test.ts"],
+          join(directory, "gateway-store.json"),
+          { EMBODY_PLATFORM_REQUIRED: "true" },
+        ),
       };
       // The hosted app runtime's own pool (hosted profile: startup timeouts, max 5) booting
       // 20 times concurrently on this endpoint, as `createAppHost` does in Cloud Run.
@@ -339,6 +410,7 @@ export async function qualifyNeon({ cold = 0, evidenceDir, rehearsal } = {}) {
           "vitest",
           "run",
           "test/request-only-postgres.test.ts",
+          ...timeouts,
           "--reporter=default",
           "--reporter=json",
           `--outputFile=${hostReport}`,
@@ -359,6 +431,7 @@ export async function qualifyNeon({ cold = 0, evidenceDir, rehearsal } = {}) {
             "vitest",
             "run",
             "test/release.postgres.test.ts",
+            ...timeouts,
             "--reporter=default",
             "--reporter=json",
             `--outputFile=${report}`,
