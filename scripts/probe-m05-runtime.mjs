@@ -414,9 +414,11 @@ export function createRuntimeSqlProbe(Client) {
       try {
         await client.connect();
       } catch (error) {
+        // PostgreSQL sends FATAL; a connection proxy may relay the same denial as ERROR (Neon,
+        // PD2). Either way it happened during connect, before any query.
         if (
           error.code === "42501" &&
-          error.severity === "FATAL" &&
+          (error.severity === "FATAL" || error.severity === "ERROR") &&
           /permission denied for database/i.test(error.message)
         )
           throw Object.assign(new Error("Runtime database CONNECT denied"), {
