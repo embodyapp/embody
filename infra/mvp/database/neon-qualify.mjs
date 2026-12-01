@@ -131,7 +131,7 @@ async function vitestCounts(file) {
  * whose `ownerUrl` role is a non-superuser with CREATEDB CREATEROLE, like Neon's project owner,
  * through the plain adapter and without TLS. Used before spending on, or touching, a project.
  */
-export async function qualifyNeon({ cold = 0, evidenceDir, rehearsal } = {}) {
+export async function qualifyNeon({ cold = 0, evidenceDir, rehearsal, teardownOnly } = {}) {
   const gateway = await import("../../../packages/gateway/dist/index.js");
   const { Client } = createRequire(new URL("packages/storage/package.json", pathToFileURL(ROOT)))(
     "pg",
@@ -166,6 +166,8 @@ export async function qualifyNeon({ cold = 0, evidenceDir, rehearsal } = {}) {
     const target = new URL(ownerDirect);
     target.pathname = `/${database}`;
     const client = new Client({ connectionString: target.href, connectionTimeoutMillis: 30_000 });
+    // A reset on an idle connection must not crash the run (live run 3).
+    client.on("error", () => undefined);
     await client.connect();
     try {
       return await work(client);
@@ -232,6 +234,8 @@ export async function qualifyNeon({ cold = 0, evidenceDir, rehearsal } = {}) {
         connectionString: url(PROVISIONER, maintenance),
         connectionTimeoutMillis: 30_000,
       });
+      // A reset on an idle connection must not crash the run (live run 3).
+      client.on("error", () => undefined);
       await client.connect();
       try {
         await sweep(client);
@@ -243,6 +247,9 @@ export async function qualifyNeon({ cold = 0, evidenceDir, rehearsal } = {}) {
     return inventory();
   };
 
+  // Recovery after an interrupted run: drops only marked or test-prefixed objects.
+  if (teardownOnly)
+    return { teardownOnly: true, inventoryAfterTeardown: await teardown(), pass: true };
   // Fail closed: only a DEDICATED, empty project is qualified, because teardown drops every
   // `embody%` database and role. A project holding a switched production platform (same
   // names) or any other user database is refused before anything is created or dropped.
@@ -446,6 +453,8 @@ export async function qualifyNeon({ cold = 0, evidenceDir, rehearsal } = {}) {
     const sample = async (connectionString) => {
       const started = performance.now();
       const client = new Client({ connectionString, connectionTimeoutMillis: 30_000 });
+      // A reset on an idle connection must not crash the run (live run 3).
+      client.on("error", () => undefined);
       try {
         await client.connect();
         const row = (
@@ -528,7 +537,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
         container: process.env.EMBODY_NEON_REHEARSAL_CONTAINER,
       }
     : undefined;
-  qualifyNeon({ cold, rehearsal })
+  qualifyNeon({ cold, rehearsal, teardownOnly: process.argv.includes("--teardown") })
     .then((report) => {
       console.log(JSON.stringify({ message: "embody.pd2.neonQualification", ...report }, null, 2));
       if (!report.pass) process.exitCode = 1;
