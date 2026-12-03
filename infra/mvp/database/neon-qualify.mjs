@@ -66,6 +66,8 @@ export const qualificationObject = (name, note) =>
     note === MARKER);
 
 export async function ownerUrl(env = process.env) {
+  // In-region job (neon-job.mjs): the URL arrives as a Secret Manager env reference.
+  if (env.EMBODY_NEON_OWNER_URL) return env.EMBODY_NEON_OWNER_URL;
   const file = env.EMBODY_NEON_ENV_FILE ?? join(homedir(), ".config/embody/neon-p2.env");
   const info = await stat(file);
   if (info.mode & 0o077)
@@ -364,6 +366,7 @@ export async function qualifyNeon({ cold = 0, evidenceDir, rehearsal, teardownOn
       base.EMBODY_POSTGRES_TEST_CONTAINER = rehearsal.container;
     }
     delete base.EMBODY_NEON_ENV_FILE;
+    delete base.EMBODY_NEON_OWNER_URL; // never handed to child processes
     const modes = {
       direct: {
         EMBODY_POSTGRES_URL: url("embody_runtime", "embody_test"),
@@ -539,7 +542,15 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     : undefined;
   qualifyNeon({ cold, rehearsal, teardownOnly: process.argv.includes("--teardown") })
     .then((report) => {
-      console.log(JSON.stringify({ message: "embody.pd2.neonQualification", ...report }, null, 2));
+      // One log line in a job (Cloud Logging splits multi-line output), indented otherwise.
+      const compact = process.env.EMBODY_NEON_COMPACT === "1";
+      console.log(
+        JSON.stringify(
+          { message: "embody.pd2.neonQualification", ...report },
+          null,
+          compact ? 0 : 2,
+        ),
+      );
       if (!report.pass) process.exitCode = 1;
     })
     .catch((error) => {
