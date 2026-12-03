@@ -272,7 +272,9 @@ export async function qualifyNeon({ cold = 0, evidenceDir, rehearsal, teardownOn
     endpoint: endpointId,
     region: rehearsal ? "local" : direct.split(".").slice(1, -2).join("."),
   };
-  const evidence = evidenceDir ?? join(ROOT, ".artifacts/neon");
+  // Job images own /workspace as root (only its contents are the runtime user's): use /tmp there.
+  const evidence =
+    evidenceDir ?? process.env.EMBODY_NEON_EVIDENCE_DIR ?? join(ROOT, ".artifacts/neon");
   // The suites' default 5 s test timeout assumes a local server; from the operator to a remote
   // region every query pays a round trip, so remote runs allow more time per test.
   const timeoutMs = rehearsal ? 5_000 : Number(process.env.EMBODY_NEON_TEST_TIMEOUT_MS ?? 120_000);

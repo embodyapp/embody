@@ -170,7 +170,7 @@ export async function neonJob({ cold = 3, plan = false } = {}) {
           `--image=${image}`,
           `--service-account=${email}`,
           `--set-secrets=EMBODY_NEON_OWNER_URL=${id}:1`,
-          "--set-env-vars=COREPACK_HOME=/tmp/corepack,COREPACK_ENABLE_DOWNLOAD_PROMPT=0,EMBODY_NEON_COMPACT=1",
+          "--set-env-vars=COREPACK_HOME=/tmp/corepack,COREPACK_ENABLE_DOWNLOAD_PROMPT=0,EMBODY_NEON_COMPACT=1,EMBODY_NEON_EVIDENCE_DIR=/tmp/pd2",
           "--command=sh",
           `--args=-c,${entry}`,
           "--task-timeout=3600s",
@@ -186,16 +186,17 @@ export async function neonJob({ cold = 3, plan = false } = {}) {
       () => undefined,
     );
     await delay(30_000); // log ingestion
+    // Cloud Run parses a one-line JSON stdout record into jsonPayload (run 3).
     const logs = JSON.parse(
       await gcloud([
         "logging",
         "read",
-        `resource.type="cloud_run_job" AND resource.labels.job_name="${id}" AND timestamp>="${started}" AND textPayload:"embody.pd2.neonQualification"`,
+        `resource.type="cloud_run_job" AND resource.labels.job_name="${id}" AND timestamp>="${started}" AND jsonPayload.message="embody.pd2.neonQualification"`,
         "--format=json",
         "--limit=5",
       ]),
     );
-    const line = logs.map((entry) => entry.textPayload).find((text) => text?.startsWith("{"));
+    const line = logs.map((entry) => entry.jsonPayload).find(Boolean);
     summary.result = line
       ? JSON.parse(line)
       : { error: "no qualification summary in the job logs" };
