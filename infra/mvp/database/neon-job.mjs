@@ -4,15 +4,15 @@
 //
 //   node infra/mvp/database/neon-job.mjs [--cold=3] [--plan]
 //
-// Operator prerequisites: gcloud logged in with rights on the project, a clean committed checkout
-// (the image is built from it), and the Neon env file read by `neon-qualify.mjs`. Every resource
+// Operator prerequisites: gcloud logged in with rights on the project, Docker with buildx, a clean
+// committed checkout (the image is built from it), and the Neon env file read by `neon-qualify.mjs`. Every resource
 // is run-scoped (`embody-test-pd2-<run>`, label managed_by=embody-pd2) and deleted in `finally`:
-// the image, the Cloud Build source archive, the job, the secret and the service account; the
+// the image (built locally for linux/amd64 and pushed), the registry login, the job, the secret and the service account; the
 // inventory is then verified empty. The Neon owner URL travels only as a Secret Manager version
 // read by the job's own identity; it is never an argument, a log line or an env literal.
 import { execFile, spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
@@ -32,7 +32,7 @@ export function estimate({ cold = 3 } = {}) {
   const jobSeconds = (20 + cold * 6.5) * 60; // suites ≈ 20 min in-region + idle waits
   const cpu = 2 * jobSeconds * 0.000018;
   const memory = 4 * jobSeconds * 0.000002;
-  const build = 15 * 0.006; // ≤ 15 build-minutes on the default pool, if not in the free tier
+  const build = 0; // built on the operator
   const storage = 0.01; // image and source archive for under a day
   return { jobSeconds, usd: Math.round((cpu + memory + build + storage) * 100) / 100 };
 }
@@ -57,6 +57,19 @@ const gcloud = async (args, { input, quiet } = {}) => {
     child.stdin.end(input);
   });
 };
+/** A local tool; `input` goes to stdin (never an argument). Output is not echoed. */
+const command = (program, args, input) =>
+  new Promise((resolve, reject) => {
+    const child = spawn(program, args, { cwd: ROOT, stdio: ["pipe", "ignore", "pipe"] });
+    let stderr = "";
+    child.stderr.on("data", (chunk) => (stderr = (stderr + chunk).slice(-2000)));
+    child.on("close", (code) =>
+      code === 0
+        ? resolve()
+        : reject(new Error(`${program} ${args[0]} failed: ${stderr.slice(-400)}`)),
+    );
+    child.stdin.end(input ?? "");
+  });
 const retry = async (operation, attempts = 12) => {
   for (let attempt = 1; ; attempt++)
     try {
@@ -79,7 +92,7 @@ export async function neonJob({ cold = 3, plan = false } = {}) {
   const summary = { run: id, commit: sha.trim(), image, estimateUsd: cost.usd };
   if (plan) return { plan: true, ...summary };
   const owner = await ownerUrl(); // validated before anything is created
-  const created = { account: false, secret: false, image: false, job: false, source: null };
+  const created = { account: false, secret: false, image: false, job: false, login: null };
   const directory = await mkdtemp(join(tmpdir(), "embody-pd2-job-"));
   try {
     await gcloud([
@@ -113,32 +126,33 @@ export async function neonJob({ cold = 3, plan = false } = {}) {
         "--role=roles/secretmanager.secretAccessor",
       ]),
     );
-    // Image from this exact commit (the Cloud SQL harness image already carries Node, pnpm and
-    // the built workspace; the job overrides its entrypoint).
-    const config = join(directory, "cloudbuild.yaml");
-    await writeFile(
-      config,
-      [
-        "steps:",
-        "- name: gcr.io/cloud-builders/docker",
-        `  args: [build, -f, Dockerfile.m05, --build-arg, EMBODY_SOURCE_SHA=${sha.trim()}, -t, '${image}', .]`,
-        `images: ['${image}']`,
-        "options: { logging: CLOUD_LOGGING_ONLY }",
-        "",
-      ].join("\n"),
+    // Image from this exact commit, built on the operator (linux/amd64) and pushed with a
+    // short-lived token: no Cloud Build and no project IAM change (the project's default build
+    // identity cannot read Cloud Build sources, run 1). The Cloud SQL harness image already
+    // carries Node, pnpm and the built workspace; the job overrides its entrypoint.
+    const registry = `https://${REGION}-docker.pkg.dev`;
+    const token = (await gcloud(["auth", "print-access-token"])).trim();
+    await command(
+      "docker",
+      ["login", "-u", "oauth2accesstoken", "--password-stdin", registry],
+      token,
     );
-    const build = await gcloud([
-      "builds",
-      "submit",
-      ROOT,
-      `--config=${config}`,
-      `--region=${REGION}`,
-      "--suppress-logs",
-      "--format=value(id,source.storageSource.bucket,source.storageSource.object)",
-    ]);
+    created.login = registry;
     created.image = true;
-    const [, bucket, object] = build.trim().split(/\s+/);
-    if (bucket && object) created.source = `gs://${bucket}/${object}`;
+    await command("docker", [
+      "buildx",
+      "build",
+      "--builder=desktop-linux",
+      "--platform=linux/amd64",
+      "-f",
+      "Dockerfile.m05",
+      "--build-arg",
+      `EMBODY_SOURCE_SHA=${sha.trim()}`,
+      "-t",
+      image,
+      "--push",
+      ".",
+    ]);
     created.job = true;
     const entry = [
       "corepack enable --install-directory /tmp/corepack-bin",
@@ -191,7 +205,8 @@ export async function neonJob({ cold = 3, plan = false } = {}) {
     if (created.job) await attempt("job", ["run", "jobs", "delete", id, `--region=${REGION}`]);
     if (created.image)
       await attempt("image", ["artifacts", "docker", "images", "delete", image, "--delete-tags"]);
-    if (created.source) await attempt("source", ["storage", "rm", created.source]);
+    if (created.login)
+      await command("docker", ["logout", created.login]).catch(() => failures.push("login"));
     if (created.secret) await attempt("secret", ["secrets", "delete", id]);
     if (created.account) await attempt("account", ["iam", "service-accounts", "delete", email]);
     await rm(directory, { recursive: true, force: true });
