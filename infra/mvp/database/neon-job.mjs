@@ -95,111 +95,117 @@ export async function neonJob({ cold = 3, plan = false } = {}) {
   const created = { account: false, secret: false, image: false, job: false, login: null };
   const directory = await mkdtemp(join(tmpdir(), "embody-pd2-job-"));
   try {
-    await gcloud([
-      "iam",
-      "service-accounts",
-      "create",
-      id,
-      `--display-name=${id}`,
-      `--description=embody-pd2 run ${runId}`,
-    ]);
-    created.account = true;
-    await gcloud([
-      "secrets",
-      "create",
-      id,
-      "--replication-policy=user-managed",
-      `--locations=${REGION}`,
-      `--labels=${LABEL},run=${runId}`,
-    ]);
-    created.secret = true;
-    await gcloud(["secrets", "versions", "add", id, "--data-file=-"], {
-      input: owner,
-      quiet: true,
-    });
-    await retry(() =>
-      gcloud([
-        "secrets",
-        "add-iam-policy-binding",
-        id,
-        `--member=serviceAccount:${email}`,
-        "--role=roles/secretmanager.secretAccessor",
-      ]),
-    );
-    // Image from this exact commit, built on the operator (linux/amd64) and pushed with a
-    // short-lived token: no Cloud Build and no project IAM change (the project's default build
-    // identity cannot read Cloud Build sources, run 1). The Cloud SQL harness image already
-    // carries Node, pnpm and the built workspace; the job overrides its entrypoint.
-    const registry = `https://${REGION}-docker.pkg.dev`;
-    const token = (await gcloud(["auth", "print-access-token"])).trim();
-    await command(
-      "docker",
-      ["login", "-u", "oauth2accesstoken", "--password-stdin", registry],
-      token,
-    );
-    created.login = registry;
-    created.image = true;
-    await command("docker", [
-      "buildx",
-      "build",
-      "--builder=desktop-linux",
-      "--platform=linux/amd64",
-      "-f",
-      "Dockerfile.m05",
-      "--build-arg",
-      `EMBODY_SOURCE_SHA=${sha.trim()}`,
-      "-t",
-      image,
-      "--push",
-      ".",
-    ]);
-    created.job = true;
-    const entry = [
-      "mkdir -p /tmp/corepack-bin /tmp/corepack",
-      "corepack enable --install-directory /tmp/corepack-bin",
-      `PATH=/tmp/corepack-bin:$PATH node infra/mvp/database/neon-qualify.mjs --cold=${Number(cold)}`,
-    ].join(" && ");
-    await retry(
-      () =>
-        gcloud([
-          "run",
-          "jobs",
-          "create",
-          id,
-          `--region=${REGION}`,
-          `--image=${image}`,
-          `--service-account=${email}`,
-          `--set-secrets=EMBODY_NEON_OWNER_URL=${id}:1`,
-          "--set-env-vars=COREPACK_HOME=/tmp/corepack,COREPACK_ENABLE_DOWNLOAD_PROMPT=0,EMBODY_NEON_COMPACT=1,EMBODY_NEON_EVIDENCE_DIR=/tmp/pd2",
-          "--command=sh",
-          `--args=-c,${entry}`,
-          "--task-timeout=3600s",
-          "--max-retries=0",
-          "--cpu=2",
-          "--memory=4Gi",
-          `--labels=${LABEL},run=${runId}`,
-        ]),
-      6,
-    );
-    const started = new Date().toISOString();
-    await gcloud(["run", "jobs", "execute", id, `--region=${REGION}`, "--wait"]).catch(
-      () => undefined,
-    );
-    await delay(30_000); // log ingestion
-    // Cloud Run parses a one-line JSON stdout record into jsonPayload (run 3).
-    const logs = JSON.parse(
+    try {
       await gcloud([
-        "logging",
-        "read",
-        `resource.type="cloud_run_job" AND resource.labels.job_name="${id}" AND timestamp>="${started}" AND jsonPayload.message="embody.pd2.neonQualification"`,
-        "--format=json",
-        "--limit=5",
-      ]),
-    );
-    const line = logs.map((entry) => entry.jsonPayload).find(Boolean);
-    summary.result = line
-      ? JSON.parse(line)
-      : { error: "no qualification summary in the job logs" };
+        "iam",
+        "service-accounts",
+        "create",
+        id,
+        `--display-name=${id}`,
+        `--description=embody-pd2 run ${runId}`,
+      ]);
+      created.account = true;
+      await gcloud([
+        "secrets",
+        "create",
+        id,
+        "--replication-policy=user-managed",
+        `--locations=${REGION}`,
+        `--labels=${LABEL},run=${runId}`,
+      ]);
+      created.secret = true;
+      await gcloud(["secrets", "versions", "add", id, "--data-file=-"], {
+        input: owner,
+        quiet: true,
+      });
+      await retry(() =>
+        gcloud([
+          "secrets",
+          "add-iam-policy-binding",
+          id,
+          `--member=serviceAccount:${email}`,
+          "--role=roles/secretmanager.secretAccessor",
+        ]),
+      );
+      // Image from this exact commit, built on the operator (linux/amd64) and pushed with a
+      // short-lived token: no Cloud Build and no project IAM change (the project's default build
+      // identity cannot read Cloud Build sources, run 1). The Cloud SQL harness image already
+      // carries Node, pnpm and the built workspace; the job overrides its entrypoint.
+      const registry = `https://${REGION}-docker.pkg.dev`;
+      const token = (await gcloud(["auth", "print-access-token"])).trim();
+      await command(
+        "docker",
+        ["login", "-u", "oauth2accesstoken", "--password-stdin", registry],
+        token,
+      );
+      created.login = registry;
+      created.image = true;
+      await command("docker", [
+        "buildx",
+        "build",
+        "--builder=desktop-linux",
+        "--platform=linux/amd64",
+        "-f",
+        "Dockerfile.m05",
+        "--build-arg",
+        `EMBODY_SOURCE_SHA=${sha.trim()}`,
+        "-t",
+        image,
+        "--push",
+        ".",
+      ]);
+      created.job = true;
+      const entry = [
+        "mkdir -p /tmp/corepack-bin /tmp/corepack",
+        "corepack enable --install-directory /tmp/corepack-bin",
+        `PATH=/tmp/corepack-bin:$PATH node infra/mvp/database/neon-qualify.mjs --cold=${Number(cold)}`,
+      ].join(" && ");
+      await retry(
+        () =>
+          gcloud([
+            "run",
+            "jobs",
+            "create",
+            id,
+            `--region=${REGION}`,
+            `--image=${image}`,
+            `--service-account=${email}`,
+            `--set-secrets=EMBODY_NEON_OWNER_URL=${id}:1`,
+            "--set-env-vars=COREPACK_HOME=/tmp/corepack,COREPACK_ENABLE_DOWNLOAD_PROMPT=0,EMBODY_NEON_COMPACT=1,EMBODY_NEON_EVIDENCE_DIR=/tmp/pd2",
+            "--command=sh",
+            `--args=-c,${entry}`,
+            "--task-timeout=3600s",
+            "--max-retries=0",
+            "--cpu=2",
+            "--memory=4Gi",
+            `--labels=${LABEL},run=${runId}`,
+          ]),
+        6,
+      );
+      const started = new Date().toISOString();
+      await gcloud(["run", "jobs", "execute", id, `--region=${REGION}`, "--wait"]).catch(
+        () => undefined,
+      );
+      await delay(30_000); // log ingestion
+      // Cloud Run parses a one-line JSON stdout record into jsonPayload (run 3).
+      const logs = JSON.parse(
+        await gcloud([
+          "logging",
+          "read",
+          `resource.type="cloud_run_job" AND resource.labels.job_name="${id}" AND timestamp>="${started}" AND jsonPayload.message="embody.pd2.neonQualification"`,
+          "--format=json",
+          "--limit=5",
+        ]),
+      );
+      const line = logs.map((entry) => entry.jsonPayload).find(Boolean);
+      summary.result = line ?? { error: "no qualification summary in the job logs" };
+    } catch (error) {
+      // Recorded, not thrown: the teardown report below must always reach the operator.
+      summary.error = String(error?.message ?? error).replace(
+        /postgres(?:ql)?:\/\/\S+/g,
+        "[REDACTED]",
+      );
+    }
   } finally {
     // Reverse order; every step is attempted, failures are reported, nothing else is touched.
     const failures = [];

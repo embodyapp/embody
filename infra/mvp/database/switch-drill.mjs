@@ -19,6 +19,8 @@ import { pathToFileURL, URL } from "node:url";
 
 const ROOT = new URL("../../../", import.meta.url).pathname;
 const IMAGE = "postgres:16";
+const CA_BUNDLE = process.env.EMBODY_DRILL_CA_BUNDLE ?? "/etc/ssl/cert.pem";
+const CA_IN_CONTAINER = "/etc/drill-ca.pem";
 
 /** The `EMBODY_*` adapter configuration for one side, from `SOURCE_*`/`TARGET_*` variables. */
 export function sideConfig(prefix, env = process.env) {
@@ -43,6 +45,11 @@ export function libpqEnv(value) {
     PGPASSWORD: decodeURIComponent(url.password),
     PGDATABASE: url.pathname.slice(1),
     PGSSLMODE: url.searchParams.get("sslmode") ?? "prefer",
+    // libpq verifies against the system trust store only when told to (PostgreSQL 16+).
+    // The postgres image has no CA bundle: the operator's is mounted read-only (see `tool`).
+    ...(url.searchParams.get("sslmode") === "verify-full"
+      ? { PGSSLROOTCERT: CA_IN_CONTAINER }
+      : {}),
     PGCONNECT_TIMEOUT: "30",
   };
 }
@@ -58,6 +65,7 @@ function tool(args, pgEnv, directory) {
         ...Object.keys(pgEnv).flatMap((name) => ["-e", name]),
         "-v",
         `${directory}:/drill`,
+        ...(pgEnv.PGSSLROOTCERT ? ["-v", `${CA_BUNDLE}:${CA_IN_CONTAINER}:ro`] : []),
         IMAGE,
         ...args,
       ],
@@ -132,6 +140,13 @@ export async function switchDrill(env = process.env) {
   ];
   const drop = async ({ provider, provisionerUrl }) => {
     await query(provider.connectionUrl(provisionerUrl, "migration"), [
+      // A pooler may still hold idle server sessions as the runtime role (Neon/PgBouncer):
+      // the provisioner, which created that role, joins it and ends them first.
+      [`GRANT "${names.runtimeRole}" TO CURRENT_USER WITH INHERIT TRUE`],
+      [
+        "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = $1 AND usename = $2",
+        [names.database, names.runtimeRole],
+      ],
       // The provisioner owns nothing itself: it drops the database as the app's owner role.
       [`SET ROLE "${names.ownerRole}"`],
       [`DROP DATABASE IF EXISTS "${names.database}" WITH (FORCE)`],
