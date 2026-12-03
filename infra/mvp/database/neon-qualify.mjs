@@ -204,6 +204,21 @@ export async function qualifyNeon({ cold = 0, evidenceDir, rehearsal, teardownOn
       ).rows.filter(({ datname, note }) => qualificationObject(datname, note));
       for (const { datname, owner } of databases) {
         await client.query(`GRANT ${quote(owner)} TO CURRENT_USER`).catch(() => undefined);
+        // A pooler keeps idle server sessions (live run 4: PgBouncer as the runtime role) that
+        // `DROP ... WITH (FORCE)` may only end for roles we act for: join each qualification
+        // role still connected here, with INHERIT (the provisioner is NOINHERIT), and end them.
+        const sessions = (
+          await client.query(
+            "SELECT pid, usename FROM pg_stat_activity WHERE datname = $1 AND pid <> pg_backend_pid()",
+            [datname],
+          )
+        ).rows.filter(({ usename }) => qualificationObject(usename, MARKER));
+        for (const usename of new Set(sessions.map((row) => row.usename)))
+          await client
+            .query(`GRANT ${quote(usename)} TO CURRENT_USER WITH INHERIT TRUE`)
+            .catch(() => undefined);
+        for (const { pid } of sessions)
+          await client.query("SELECT pg_terminate_backend($1)", [pid]).catch(() => undefined);
         try {
           await client.query(`SET ROLE ${quote(owner)}`);
           await client.query(`DROP DATABASE IF EXISTS ${quote(datname)} WITH (FORCE)`);

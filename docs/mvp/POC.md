@@ -54,7 +54,7 @@ Out of scope for the POC proof: the second workspace, event wakes (M21), and rer
 | Mission | Depends on | Spend | Branch / session |
 |---|---|---|---|
 | P1 Integrate the accepted stack onto `main` | — | $0 | to be recorded |
-| P2 Database provider seam and Neon adapter (PD2) | — | ≤ $10 | `claude/mvp-poc-db-seam-44e83d`. Seam, Cloud SQL and Neon adapters, guard, [DATABASE.md](./DATABASE.md) and an executable switch drill are done; local suites pass on the Cloud SQL adapter (mvp 669, m12 129, m13 102, m14 16, zero skips); independent review accepted with nits, all fixed. **Neon live qualification is pending** the owner's Neon project. |
+| P2 Database provider seam and Neon adapter (PD2) | — | ≤ $10 | `claude/mvp-poc-db-seam-44e83d`, draft [#68](https://github.com/embodyapp/embody/pull/68). **Done.** Seam, Cloud SQL and Neon adapters, guard, [DATABASE.md](./DATABASE.md) and an executable switch drill. Local suites pass on the Cloud SQL adapter (mvp 669, m12 129, m13 102, m14 16, zero skips); independent review accepted with nits, all fixed. Neon was qualified live in-region ([evidence](./evidence/PD2-neon-qualification.md)): per-app databases 14/14; storage 15/16 and gateway store 66–67/68, with every failure explained (one pooled timeout still to isolate); cold compute start ≤ 2.2 s; the PostgreSQL 16 → Neon switch drill passes. Spend ≈ $0.09. |
 | P3 M17-POC proof (PD4) | P1 (runs on the integrated candidate; may prepare tooling on the stack earlier) | ≤ $40 | to be recorded |
 
 ## Spend ledger
@@ -62,4 +62,4 @@ Out of scope for the POC proof: the second workspace, event wakes (M21), and rer
 | Date | Mission | Run | Estimate | Measured | Running total |
 |---|---|---|---|---|---|
 | 2026-11-30 | P2 | Neon live runs 1–3 from the operator machine (Neon free tier; no GCP resources) | $0.00 | $0.00 | $0.00 |
-| 2026-12-03 | P2 | In-region Neon qualification job (`infra/mvp/database/neon-job.mjs`, Cloud Build + Cloud Run job in `us-central1`). The PD1 budget alert is not yet in place (the operator account has no billing-account rights); the owner waived it for this run only. P3 still needs it. | $0.20 | pending | $0.00 |
+| 2026-12-03 | P2 | In-region Neon qualification job (`infra/mvp/database/neon-job.mjs`, Cloud Build + Cloud Run job in `us-central1`). The PD1 budget alert is not yet in place (the operator account has no billing-account rights); the owner waived it for this run only. P3 still needs it. | $0.20 | ≈ $0.09 (list price for about 1,940 s of 2 vCPU / 4 GiB job time over attempts 2–4; likely within the Cloud Run free tier, invoice not checked) | $0.09 |
