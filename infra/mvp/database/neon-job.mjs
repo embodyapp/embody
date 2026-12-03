@@ -155,6 +155,7 @@ export async function neonJob({ cold = 3, plan = false } = {}) {
     ]);
     created.job = true;
     const entry = [
+      "mkdir -p /tmp/corepack-bin /tmp/corepack",
       "corepack enable --install-directory /tmp/corepack-bin",
       `PATH=/tmp/corepack-bin:$PATH node infra/mvp/database/neon-qualify.mjs --cold=${Number(cold)}`,
     ].join(" && ");
