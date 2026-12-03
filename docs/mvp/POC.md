@@ -61,4 +61,5 @@ Out of scope for the POC proof: the second workspace, event wakes (M21), and rer
 
 | Date | Mission | Run | Estimate | Measured | Running total |
 |---|---|---|---|---|---|
-| — | — | — | — | — | $0.00 |
+| 2026-11-30 | P2 | Neon live runs 1–3 from the operator machine (Neon free tier; no GCP resources) | $0.00 | $0.00 | $0.00 |
+| 2026-12-03 | P2 | In-region Neon qualification job (`infra/mvp/database/neon-job.mjs`, Cloud Build + Cloud Run job in `us-central1`). The PD1 budget alert is not yet in place (the operator account has no billing-account rights); the owner waived it for this run only. P3 still needs it. | $0.20 | pending | $0.00 |
