@@ -598,6 +598,28 @@ describe.skipIf(!enabled)("M13 on real PostgreSQL (test:m13)", { timeout: 60_000
         for (const row of await pinColumns(table, h.workspaceId))
           expect(row.pinned).toBe(row.by !== null);
     });
+
+    it("migrate() numbers releases promoted before versions existed; later ones continue", async () => {
+      const h = await harness();
+      const first = await h.deploy([plainPlugin(["ping"])]);
+      const second = await h.deploy([plainPlugin(["ping", "pong"])]);
+      await query(
+        migrationUrl!,
+        "UPDATE embody_platform_releases SET document = document - 'appVersion' - 'deployedBy' WHERE workspace_id=$1",
+        [h.workspaceId],
+      );
+      const maintenance = new PostgresGatewayStore(migrationUrl!);
+      await maintenance.migrate();
+      await maintenance.close();
+      const third = await h.deploy([plainPlugin(["ping"])]);
+      const history = await store.releaseHistory(h.workspaceId, APP, 10);
+      expect(history.map((release) => [release.releaseId, release.appVersion])).toEqual([
+        [third.releaseId, 3],
+        [second.releaseId, 2],
+        [first.releaseId, 1],
+      ]);
+      expect(history.every((release) => release.deployedBy === third.actorId)).toBe(true);
+    });
   });
 
   describe("crash matrix with SIGKILLed workers (real release stages and app database)", () => {

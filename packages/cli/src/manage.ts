@@ -6,7 +6,9 @@ import {
   AppStatusSchema,
   CapabilitiesSchema,
   DeploymentStatusSchema,
+  ReleaseListSchema,
   type AppStatus,
+  type ReleaseSummary,
   type Capabilities,
   type DeploymentStatus,
 } from "@embody/cloud-contracts";
@@ -352,6 +354,7 @@ export async function runManageCommand(
     if (command === "deployments" && (sub === "status" || sub === "cancel"))
       return await deployments(sub, argv.slice(2), context);
     if (command === "apps" && sub === "status") return await appsStatus(argv.slice(2), context);
+    if (command === "apps" && sub === "releases") return await appsReleases(argv.slice(2), context);
     if (command === "rollback") return await rollback(argv.slice(1), context);
     if (command === "mcp" && sub === "setup") return await mcpSetup(argv.slice(2), context);
     throw new Failure(EXIT.usage, USAGE);
@@ -374,8 +377,9 @@ export const USAGE = [
   "  embody deploy [dir] --app <name|app_id> [--workspace <ws>] [--no-wait] [--wait-timeout <s>] [--retry]",
   "  embody deployments status <dep_id> --app <name|app_id> [--wait] [--wait-timeout <s>]",
   "  embody deployments cancel <dep_id> --app <name|app_id>",
-  "  embody rollback <name|app_id> <rel_id> [--no-wait] [--wait-timeout <s>]",
+  "  embody rollback <name|app_id> <version|rel_id> [--no-wait] [--wait-timeout <s>]",
   "  embody apps status [name|app_id]",
+  "  embody apps releases <name|app_id>",
   "  embody mcp setup [--app <name>] [--write <file>]",
 ].join("\n");
 
@@ -638,12 +642,28 @@ async function deploy(args: readonly string[], context: ManageContext): Promise<
  */
 async function rollback(args: readonly string[], context: ManageContext): Promise<number> {
   const options = parse(args, ["workspace", "wait-timeout"], ["no-wait"]);
-  const [appRef, releaseId] = options.positionals;
-  if (options.positionals.length !== 2 || !releaseId || !/^rel_[a-z0-9]{8,64}$/.test(releaseId))
-    throw new Failure(EXIT.usage, `An app and a release ID (rel_…) are required.\n${USAGE}`);
+  const [appRef, ref] = options.positionals;
+  const wanted = /^v?([1-9][0-9]{0,8})$/.exec(ref ?? "")?.[1];
+  if (options.positionals.length !== 2 || !ref || (!wanted && !/^rel_[a-z0-9]{8,64}$/.test(ref)))
+    throw new Failure(
+      EXIT.usage,
+      `An app and a version number or release ID (rel_…) are required.\n${USAGE}`,
+    );
   const waitTimeout = seconds(options.values["wait-timeout"], "wait-timeout", 1_800);
   const client = api(context, options.values["workspace"]);
   const app = await resolveApp(client, appRef);
+  let releaseId = ref;
+  if (wanted) {
+    const found = (await listReleases(client, app)).find(
+      (release) => release.appVersion === Number(wanted),
+    );
+    if (!found)
+      throw new Failure(
+        EXIT.notFound,
+        `No version ${wanted} in the recent history of ${label(app)}. List versions with \`embody apps releases ${app.name ?? app.appId}\`.`,
+      );
+    releaseId = found.releaseId;
+  }
   const reply = await client.call("POST", `apps/${app.appId}/rollback`, {
     version: 1,
     workspaceId: client.target.workspaceId,
@@ -660,7 +680,7 @@ async function rollback(args: readonly string[], context: ManageContext): Promis
     });
   const status = parseStatus(reply.json);
   context.io.stderr.write(
-    `${reply.status === 200 ? "Resuming existing" : "Submitted"} rollback ${status.deploymentId} of ${label(app)} to ${releaseId}.\n${hints(status.deploymentId, app)}\n`,
+    `${reply.status === 200 ? "Resuming existing" : "Submitted"} rollback ${status.deploymentId} of ${label(app)} to ${wanted ? `version ${wanted} (${releaseId})` : releaseId}.\n${hints(status.deploymentId, app)}\n`,
   );
   if (options.flags.has("no-wait")) {
     context.io.stdout.write(
@@ -762,6 +782,43 @@ async function deployments(
   return 0;
 }
 
+async function listReleases(client: Api, app: AppStatus): Promise<ReleaseSummary[]> {
+  const reply = await client.call("GET", `apps/${app.appId}/releases`);
+  if (reply.status !== 200)
+    throw rejection(reply, {
+      permission: "app:read",
+      app: label(app),
+      workspace: client.target.workspaceId,
+    });
+  const parsed = ReleaseListSchema.safeParse(reply.json);
+  if (!parsed.success) throw new Failure(EXIT.unavailable, "Unexpected release list reply.");
+  return parsed.data.releases;
+}
+
+async function appsReleases(args: readonly string[], context: ManageContext): Promise<number> {
+  const options = parse(args, ["workspace"], []);
+  if (options.positionals.length !== 1) throw new Failure(EXIT.usage, USAGE);
+  const client = api(context, options.values["workspace"]);
+  const app = await resolveApp(client, options.positionals[0]);
+  const releases = await listReleases(client, app);
+  if (context.output === "json")
+    context.io.stdout.write(
+      `${JSON.stringify({ version: 1, workspaceId: client.target.workspaceId, appId: app.appId, releases })}\n`,
+    );
+  else if (!releases.length) context.io.stdout.write("No releases yet.\n");
+  else
+    for (const release of releases) {
+      const notes = [
+        ...(release.active ? ["active"] : []),
+        ...(release.restoredVersion ? [`restored v${release.restoredVersion}`] : []),
+      ];
+      context.io.stdout.write(
+        `${(release.appVersion ? `v${release.appVersion}` : "-").padEnd(6)} ${release.releaseId}  ${release.createdAt}  ${release.deployedBy ?? "-"}${notes.length ? `  (${notes.join(", ")})` : ""}\n`,
+      );
+    }
+  return 0;
+}
+
 async function appsStatus(args: readonly string[], context: ManageContext): Promise<number> {
   const options = parse(args, ["workspace"], []);
   if (options.positionals.length > 1) throw new Failure(EXIT.usage, USAGE);
@@ -776,7 +833,7 @@ async function appsStatus(args: readonly string[], context: ManageContext): Prom
   else
     for (const app of apps)
       context.io.stdout.write(
-        `${(app.name ?? "-").padEnd(24)} ${app.appId}  ${app.status}  generation ${app.generation}  ${app.activeReleaseId ?? "no release yet"}\n`,
+        `${(app.name ?? "-").padEnd(24)} ${app.appId}  ${app.status}  generation ${app.generation}  ${app.activeVersion ? `v${app.activeVersion} ` : ""}${app.activeReleaseId ?? "no release yet"}\n`,
       );
   return 0;
 }
