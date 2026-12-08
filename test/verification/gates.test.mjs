@@ -34,7 +34,14 @@ function cleanEnv(directory) {
       delete env[key];
   return env;
 }
-for (const script of ["test-postgres.mjs", "postgres-prerequisites.mjs", "test-mvp.mjs"]) {
+for (const script of [
+  "test-postgres.mjs",
+  "postgres-prerequisites.mjs",
+  "test-mvp.mjs",
+  "test-m08.mjs",
+  "test-m19.mjs",
+  "test-m20.mjs",
+]) {
   test(`M03.a ${script} fails when DB configuration is intentionally omitted`, async () => {
     const directory = await mkdtemp(join(tmpdir(), "embody-gate-negative-"));
     try {
@@ -51,7 +58,13 @@ for (const script of ["test-postgres.mjs", "postgres-prerequisites.mjs", "test-m
     }
   });
 }
-for (const script of ["test-gateway-store.mjs", "platform-prerequisites.mjs", "test-mvp.mjs"]) {
+for (const script of [
+  "test-gateway-store.mjs",
+  "platform-prerequisites.mjs",
+  "test-mvp.mjs",
+  "test-m12.mjs",
+  "test-m14.mjs",
+]) {
   test(`M04 ${script} fails when platform configuration is omitted`, async () => {
     const directory = await mkdtemp(join(tmpdir(), "embody-platform-negative-"));
     try {
@@ -236,7 +249,8 @@ test("cloud gate rejects unapproved budget and never returns a placeholder succe
     env.EMBODY_MVP_CLOUD_BUDGET_APPROVED = "true";
     result = run();
     assert.equal(result.status, 1);
-    assert.match(result.stderr, /not implemented yet.*no resources created/);
+    // M09 is implemented; it still needs its baseline/image/proxy before loading provider code.
+    assert.match(result.stderr, /Missing required configuration: EMBODY_M09_BASELINE/);
     assert.doesNotMatch(result.stderr, /fixture.json/);
   } finally {
     await rm(directory, { recursive: true, force: true });

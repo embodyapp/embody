@@ -3,6 +3,8 @@ import { mkdir } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
 import Fastify, { type FastifyInstance } from "fastify";
 import {
+  assertDurablePlugins,
+  assertRequestOnlyPlugins,
   BadRequestError,
   ForbiddenError,
   NotFoundError,
@@ -19,7 +21,13 @@ import {
   type Principal,
 } from "@embody/core";
 import type { EventEnvelope } from "@embody/core";
-import { gatewayJwtVerifier, localDevVerifier, type AppAuthVerifier } from "@embody/auth";
+import {
+  gatewayJwtVerifier,
+  localDevVerifier,
+  platformInvokerVerifier,
+  type AppAuthVerifier,
+  type PlatformInvokerVerifier,
+} from "@embody/auth";
 import { PostgresStorage, SqliteStorage, type StorageConnection } from "@embody/storage";
 import { GENUI_MIME_TYPE, genUiResourceIntegrity, type GenUiDefinition } from "@embody/genui";
 import { compileHostPresentation, type HostPresentation } from "./presentation.js";
@@ -32,6 +40,14 @@ export {
 export const GENUI_RESOURCE_READ_SCOPE = "@embody/genui:resource:read";
 import { WorkflowWorker } from "./workflows.js";
 import {
+  cloudTasksWakeQueue,
+  createDurableDrain,
+  wakingStorage,
+  type DrainResult,
+  type WakeQueue,
+} from "./durable.js";
+import { authenticateTask } from "./tasks.js";
+import {
   DeliveryWorker,
   DirectEventTransport,
   OutboxWorker,
@@ -41,6 +57,35 @@ import {
 } from "./events.js";
 
 export { WorkflowWorker, type WorkflowWorkerOptions } from "./workflows.js";
+export {
+  MAX_TASK_TOKEN_BYTES,
+  MemoryTaskQueue,
+  authenticateTask,
+  cloudTasksQueue,
+  deterministicTaskName,
+  type CloudTasksQueueOptions,
+  type QueueTask,
+  type TaskQueue,
+} from "./tasks.js";
+export {
+  cloudTasksWakeQueue,
+  createDurableDrain,
+  drainRequestSchema,
+  DurableDrain,
+  DURABLE_LIMITS,
+  MemoryWakeQueue,
+  metadataAccessToken,
+  wakingStorage,
+  type CloudTasksWakeQueueOptions,
+  type CreateDurableDrainOptions,
+  type DrainAuditRecord,
+  type DrainRequest,
+  type DrainResult,
+  type DurableDrainOptions,
+  type WakeQueue,
+  type WakeTask,
+  type WakingStorageOptions,
+} from "./durable.js";
 export {
   DeliveryWorker,
   DirectEventTransport,
@@ -67,9 +112,19 @@ export interface HostOptions {
   readonly environment?: "development" | "production";
   readonly bodyLimit?: number;
   readonly requestTimeoutMs?: number;
+  readonly profile?: "reference" | "request-only" | "durable";
   readonly concurrency?: number;
   readonly sseBufferBytes?: number;
   readonly sseKeepaliveMs?: number;
+  /**
+   * Durable profile: the platform-only drain endpoint and recovery after inbound requests.
+   * The verifier accepts the queue's platform invoker token, never a gateway principal token.
+   */
+  readonly durable?: {
+    readonly verifier: PlatformInvokerVerifier;
+    readonly drain: (body: unknown) => Promise<DrainResult>;
+    readonly recover: (orgId: string) => Promise<unknown>;
+  };
   readonly presentation?: HostPresentation;
   /** Enables authenticated direct event reception. The shared secret is per producer deployment. */
   readonly eventDelivery?: {
@@ -182,14 +237,54 @@ function bearer(value: string | undefined): string {
 /** Creates the remote application HTTP surface. It accepts only gateway-authenticated requests. */
 export function createHost(options: HostOptions): EmbodyHost {
   const environment = options.environment ?? "production";
+  // Both hosted profiles share deadlines and have no keepalive or background timers.
+  const requestOnly = options.profile === "request-only" || options.profile === "durable";
+  if (options.profile === "request-only") {
+    if (options.kernel.profile !== "request-only")
+      throw new Error("Request-only hosts require a request-only kernel");
+    assertRequestOnlyPlugins(options.kernel.plugins);
+    if (options.eventDelivery) throw new Error("Request-only hosts cannot expose event ingress");
+  }
+  if (options.profile === "durable") {
+    if (options.kernel.profile !== "durable")
+      throw new Error("Durable hosts require a durable kernel");
+    assertDurablePlugins(options.kernel.plugins);
+    if (options.eventDelivery) throw new Error("Durable hosts cannot expose legacy event ingress");
+    if (options.durable === undefined)
+      throw new Error("Durable hosts require a drain verifier and runtime");
+  } else if (options.durable !== undefined)
+    throw new Error("Only durable hosts expose the drain endpoint");
+  const durable = options.durable;
+  // MD12: after any inbound request, re-enqueue overdue work this tenant can see. Bounded and
+  // best effort; a failure never fails the request.
+  const recover = async (orgId: string): Promise<void> => {
+    if (durable === undefined) return;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      await Promise.race([
+        durable.recover(orgId),
+        new Promise<void>((resolve) => {
+          timer = setTimeout(resolve, 2_000);
+        }),
+      ]);
+    } catch {
+      // The next request retries.
+    } finally {
+      if (timer !== undefined) clearTimeout(timer);
+    }
+  };
   if (environment === "production" && options.verifier.localDevelopmentOnly)
     throw new Error("Local development verifier cannot run in production");
   const app = Fastify({
     bodyLimit: options.bodyLimit ?? 1_048_576,
-    requestTimeout: options.requestTimeoutMs ?? 30_000,
+    requestTimeout: requestOnly ? 60_000 : (options.requestTimeoutMs ?? 30_000),
+    connectionTimeout: requestOnly ? 60_000 : 0,
   });
   let accepting = false;
   let active = 0;
+  const requestStarted = new WeakMap<object, number>();
+  const remaining = (request: object) =>
+    Math.max(0, 60_000 - (Date.now() - (requestStarted.get(request) ?? Date.now())));
   const maximum = options.concurrency ?? 100;
   app.addHook("onSend", async (_request, reply, payload) => {
     reply.header("x-content-type-options", "nosniff");
@@ -199,6 +294,7 @@ export function createHost(options: HostOptions): EmbodyHost {
     return payload;
   });
   app.addHook("onRequest", async (request, reply) => {
+    requestStarted.set(request, Date.now());
     const requestId =
       typeof request.headers["x-request-id"] === "string"
         ? request.headers["x-request-id"]
@@ -220,9 +316,24 @@ export function createHost(options: HostOptions): EmbodyHost {
     headers: Record<string, string | string[] | undefined>;
   }) => {
     const gatewayAuth = request.headers["x-gateway-auth"];
-    return options.verifier.verify(
+    const verification = options.verifier.verify(
       bearer(typeof gatewayAuth === "string" ? gatewayAuth : undefined),
     );
+    if (!requestOnly) return verification;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      return await Promise.race([
+        verification,
+        new Promise<never>((_resolve, reject) => {
+          timer = setTimeout(
+            () => reject(new UnavailableError("Authentication deadline exceeded")),
+            Math.min(30_000, remaining(request)),
+          );
+        }),
+      ]);
+    } finally {
+      if (timer !== undefined) clearTimeout(timer);
+    }
   };
   const presentation = options.presentation;
   if (presentation?.manifest.views !== undefined) {
@@ -285,24 +396,50 @@ export function createHost(options: HostOptions): EmbodyHost {
     }
     const parsed = executionRequestSchema.safeParse(request.body);
     if (!parsed.success) throw new BadRequestError();
-    const principal = await authenticateExecution(request);
-    const controller = new AbortController();
-    request.raw.once("aborted", () => controller.abort());
-    reply.raw.once("close", () => {
-      if (!reply.raw.writableEnded) controller.abort();
-    });
     active++;
+    let principal: Principal;
     try {
-      return await options.kernel.execute(parsed.data.target, parsed.data.input, {
-        principal,
-        requestId: String(reply.getHeader("x-request-id")),
-        ...(typeof request.headers["traceparent"] === "string"
-          ? { traceparent: request.headers["traceparent"] }
-          : {}),
-        signal: controller.signal,
-      });
-    } finally {
+      principal = await authenticateExecution(request);
+    } catch (error) {
       active--;
+      throw error;
+    }
+    const controller = new AbortController();
+    const abort = () => controller.abort();
+    const close = () => {
+      if (!reply.raw.writableEnded) abort();
+    };
+    request.raw.once("aborted", abort);
+    reply.raw.once("close", close);
+    if (request.raw.aborted || reply.raw.destroyed || (requestOnly && remaining(request) === 0))
+      abort();
+    const timer = requestOnly ? setTimeout(abort, Math.min(30_000, remaining(request))) : undefined;
+    try {
+      const execution = options.kernel
+        .execute(parsed.data.target, parsed.data.input, {
+          principal,
+          requestId: String(reply.getHeader("x-request-id")),
+          ...(typeof request.headers["traceparent"] === "string"
+            ? { traceparent: request.headers["traceparent"] }
+            : {}),
+          signal: controller.signal,
+        })
+        .finally(() => {
+          active--;
+        });
+      if (!requestOnly) return await execution;
+      const cancelled = new Promise<never>((_resolve, reject) => {
+        const fail = () =>
+          reject(new UnavailableError("Execution cancelled or action deadline exceeded"));
+        if (controller.signal.aborted) fail();
+        else controller.signal.addEventListener("abort", fail, { once: true });
+      });
+      return await Promise.race([execution, cancelled]);
+    } finally {
+      await recover(principal.orgId);
+      if (timer !== undefined) clearTimeout(timer);
+      request.raw.removeListener("aborted", abort);
+      reply.raw.removeListener("close", close);
     }
   });
   const eventDelivery = options.eventDelivery;
@@ -326,13 +463,50 @@ export function createHost(options: HostOptions): EmbodyHost {
       );
       return { accepted: true };
     });
+  if (durable !== undefined)
+    app.post("/_embody/drain", async (request, reply) => {
+      // Only the queue's platform invoker token is accepted here; gateway principal tokens
+      // (X-Gateway-Auth) are ignored and never authorize a drain. Callers learn nothing else
+      // about this host before they authenticate.
+      await authenticateTask(request.headers, durable.verifier);
+      if (!accepting || options.kernel.state !== "ready") throw new UnavailableError();
+      if (active >= maximum) {
+        reply.header("retry-after", "1");
+        throw new RateLimitedError();
+      }
+      active++;
+      try {
+        const result = await durable.drain(request.body);
+        if (result.retry) {
+          reply.header("retry-after", "5");
+          void reply.status(503);
+        }
+        return result;
+      } finally {
+        active--;
+      }
+    });
   app.post("/execute/stream", async (request, reply) => {
     if (!accepting || options.kernel.state !== "ready") throw new UnavailableError();
+    if (active >= maximum) {
+      reply.header("retry-after", "1");
+      throw new RateLimitedError();
+    }
     const parsed = executionRequestSchema.safeParse(request.body);
     if (!parsed.success) throw new BadRequestError();
-    const principal = await authenticateExecution(request);
+    active++;
+    let principal: Principal;
+    try {
+      principal = await authenticateExecution(request);
+    } catch (error) {
+      active--;
+      throw error;
+    }
     const controller = new AbortController();
-    request.raw.once("aborted", () => controller.abort());
+    const abort = () => controller.abort();
+    request.raw.once("aborted", abort);
+    if (request.raw.aborted || reply.raw.destroyed || (requestOnly && remaining(request) === 0))
+      abort();
     reply.hijack();
     reply.raw.writeHead(200, {
       "content-type": "text/event-stream; charset=utf-8",
@@ -382,33 +556,51 @@ export function createHost(options: HostOptions): EmbodyHost {
     };
     const write = (event: string, data: unknown): void =>
       enqueue(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
-    reply.raw.once("close", () => {
+    const close = () => {
       if (!terminal) controller.abort();
-    });
-    const keepalive = setInterval(
-      () => enqueue(": keepalive\n\n"),
-      options.sseKeepaliveMs ?? 15_000,
-    );
+    };
+    reply.raw.once("close", close);
+    const keepalive = requestOnly
+      ? undefined
+      : setInterval(() => enqueue(": keepalive\n\n"), options.sseKeepaliveMs ?? 15_000);
+    const timer = requestOnly ? setTimeout(abort, Math.min(30_000, remaining(request))) : undefined;
     try {
-      const result = await options.kernel.execute(parsed.data.target, parsed.data.input, {
-        principal,
-        requestId: String(reply.getHeader("x-request-id")),
-        signal: controller.signal,
-        progress: (update) => {
-          if (update.percent !== undefined && update.percent < percent)
-            throw new BadRequestError("Progress percent must not decrease");
-          if (update.percent !== undefined) percent = update.percent;
-          write("progress", update);
-        },
-      });
+      const execution = options.kernel
+        .execute(parsed.data.target, parsed.data.input, {
+          principal,
+          requestId: String(reply.getHeader("x-request-id")),
+          signal: controller.signal,
+          progress: (update) => {
+            if (update.percent !== undefined && update.percent < percent)
+              throw new BadRequestError("Progress percent must not decrease");
+            if (update.percent !== undefined) percent = update.percent;
+            write("progress", update);
+          },
+        })
+        .finally(() => {
+          active--;
+        });
+      const cancelled = requestOnly
+        ? new Promise<never>((_resolve, reject) => {
+            const fail = () =>
+              reject(new UnavailableError("Execution cancelled or action deadline exceeded"));
+            if (controller.signal.aborted) fail();
+            else controller.signal.addEventListener("abort", fail, { once: true });
+          })
+        : undefined;
+      const result = await (cancelled ? Promise.race([execution, cancelled]) : execution);
       write("result", result);
     } catch (error) {
       const response = toErrorEnvelope(error, String(reply.getHeader("x-request-id")), environment);
       write("error", response.body);
     } finally {
-      clearInterval(keepalive);
+      if (keepalive !== undefined) clearInterval(keepalive);
+      if (timer !== undefined) clearTimeout(timer);
+      await recover(principal.orgId);
       await flush();
       terminal = true;
+      request.raw.removeListener("aborted", abort);
+      reply.raw.removeListener("close", close);
       reply.raw.end();
     }
   });
@@ -436,6 +628,12 @@ export interface AppDefinition {
   readonly description?: string;
   /** Plain-text usage notes for agents, at most 2,048 characters. */
   readonly instructions?: string;
+  /**
+   * Hosted durable profile: event names this app publishes for other apps. Build admission
+   * (M11) records them in the artifact manifest; the gateway relay (M21) accepts only these.
+   * Local publishing to the app's own handlers does not need a declaration.
+   */
+  readonly publishes?: readonly string[];
 }
 
 /** Extracts the optional manifest metadata from an app definition. */
@@ -468,6 +666,18 @@ const appEnvironmentSchema = z.object({
   GATEWAY_REGISTRATION_SECRET: z.string().min(16).optional(),
   GATEWAY_JWT_ISSUER: z.string().min(1).optional(),
   GATEWAY_JWT_SECRET: z.string().min(32).optional(),
+  EMBODY_HOST_PROFILE: z.enum(["reference", "hosted"]).default("reference"),
+  /** Hosted only: `durable` adds queue-woken events and workflows (M20). */
+  EMBODY_HOSTED_PROFILE: z.enum(["request-only", "durable"]).default("request-only"),
+  EMBODY_WAKE_QUEUE: z.string().min(1).optional(),
+  EMBODY_DRAIN_URL: z.url().optional(),
+  EMBODY_DRAIN_AUDIENCE: z.url().optional(),
+  EMBODY_DRAIN_INVOKER_EMAIL: z.email().optional(),
+  EMBODY_WORKSPACE_ID: z
+    .string()
+    .regex(/^ws_[a-z0-9]{8,64}$/)
+    .optional(),
+  GATEWAY_JWKS_URL: z.url().optional(),
   EMBODY_EVENT_SECRET: z.string().min(16).optional(),
   EMBODY_EVENT_DESTINATIONS: z.string().min(2).optional(),
   TRUST_INSECURE_HTTP: z.enum(["true", "false"]).default("false"),
@@ -477,6 +687,11 @@ export type AppEnvironment = z.output<typeof appEnvironmentSchema>;
 
 export interface AppHostRuntimeOptions {
   readonly env?: NodeJS.ProcessEnv;
+  /**
+   * Durable profile only: replaces the Cloud Tasks queue built from the environment, for tests
+   * and local development. Production uses the environment's queue.
+   */
+  readonly wakeQueue?: WakeQueue;
   readonly storage?: StorageConnection;
   readonly verifier?: AppAuthVerifier;
   readonly developmentPrincipal?: Principal;
@@ -505,6 +720,55 @@ export function parseAppEnvironment(input: NodeJS.ProcessEnv = process.env): App
   const env = parsed.data;
   if (env.EMBODY_EVENT_DESTINATIONS && !env.EMBODY_EVENT_SECRET)
     throw new Error("EMBODY_EVENT_DESTINATIONS requires EMBODY_EVENT_SECRET");
+  if (env.EMBODY_HOST_PROFILE === "hosted") {
+    if (
+      env.NODE_ENV !== "production" ||
+      !env.EMBODY_WORKSPACE_ID ||
+      !env.GATEWAY_JWT_ISSUER ||
+      !env.GATEWAY_JWKS_URL ||
+      env.GATEWAY_JWT_SECRET ||
+      input["GATEWAY_JWT_PRIVATE_KEY"] ||
+      input["GATEWAY_PLATFORM_DATABASE_URL"]
+    )
+      throw new Error(
+        "Hosted apps require production, workspace, issuer and public JWKS; no signing secret",
+      );
+    if (!env.GATEWAY_JWKS_URL.startsWith("https:")) throw new Error("Hosted JWKS requires HTTPS");
+    if (!env.DATABASE_URL || !/^postgres(?:ql)?:\/\//.test(env.DATABASE_URL))
+      throw new Error("Hosted request-only apps require PostgreSQL DATABASE_URL");
+    if (env.GATEWAY_URL || env.PUBLIC_URL || env.GATEWAY_REGISTRATION_SECRET)
+      throw new Error(
+        "Hosted request-only apps cannot register or heartbeat; remove reference gateway registration settings",
+      );
+    if (input["DATABASE_FILE"])
+      throw new Error(
+        "Hosted request-only apps cannot use SQLite/local persistence; remove DATABASE_FILE",
+      );
+    if (env.EMBODY_EVENT_SECRET || env.EMBODY_EVENT_DESTINATIONS)
+      throw new Error("Hosted apps do not expose legacy shared-secret event ingress");
+  }
+  const drainSettings = [
+    env.EMBODY_WAKE_QUEUE,
+    env.EMBODY_DRAIN_URL,
+    env.EMBODY_DRAIN_AUDIENCE,
+    env.EMBODY_DRAIN_INVOKER_EMAIL,
+  ];
+  if (env.EMBODY_HOST_PROFILE === "hosted" && env.EMBODY_HOSTED_PROFILE === "durable") {
+    if (drainSettings.some((value) => value === undefined))
+      throw new Error(
+        "Durable apps require EMBODY_WAKE_QUEUE, EMBODY_DRAIN_URL, EMBODY_DRAIN_AUDIENCE and EMBODY_DRAIN_INVOKER_EMAIL",
+      );
+    if (
+      ![env.EMBODY_DRAIN_URL, env.EMBODY_DRAIN_AUDIENCE].every((url) => url!.startsWith("https:"))
+    )
+      throw new Error("Durable drain URL and audience require HTTPS");
+  } else if (
+    drainSettings.some((value) => value !== undefined) ||
+    input["EMBODY_HOSTED_PROFILE"] === "durable"
+  )
+    throw new Error(
+      "Wake queue and drain settings require EMBODY_HOST_PROFILE=hosted and EMBODY_HOSTED_PROFILE=durable",
+    );
   if (env.NODE_ENV === "production") {
     const secrets = [
       env.GATEWAY_REGISTRATION_SECRET,
@@ -514,12 +778,18 @@ export function parseAppEnvironment(input: NodeJS.ProcessEnv = process.env): App
     if (secrets.some((value) => /^(change-?me|secret|password|development|default)/i.test(value)))
       throw new Error("Production rejects default or development secrets");
     if (!env.DATABASE_URL) throw new Error("Production requires DATABASE_URL (PostgreSQL)");
-    if (!env.GATEWAY_URL || !env.PUBLIC_URL || !env.GATEWAY_REGISTRATION_SECRET)
+    if (
+      env.EMBODY_HOST_PROFILE === "reference" &&
+      (!env.GATEWAY_URL || !env.PUBLIC_URL || !env.GATEWAY_REGISTRATION_SECRET)
+    )
       throw new Error(
         "Production requires GATEWAY_URL, PUBLIC_URL, and GATEWAY_REGISTRATION_SECRET",
       );
-    if (!env.GATEWAY_JWT_ISSUER || !env.GATEWAY_JWT_SECRET)
-      throw new Error("Production requires GATEWAY_JWT_ISSUER and GATEWAY_JWT_SECRET");
+    if (
+      !env.GATEWAY_JWT_ISSUER ||
+      (env.EMBODY_HOST_PROFILE === "reference" && !env.GATEWAY_JWT_SECRET)
+    )
+      throw new Error("Production requires gateway JWT configuration");
     if (
       env.TRUST_INSECURE_HTTP !== "true" &&
       [env.GATEWAY_URL, env.PUBLIC_URL].some((value) => value?.startsWith("http:"))
@@ -586,9 +856,46 @@ export async function createAppHost(
   options: AppHostRuntimeOptions = {},
 ): Promise<AppHostRuntime> {
   const environment = parseAppEnvironment(options.env);
+  const hosted = environment.EMBODY_HOST_PROFILE === "hosted";
+  const durable = hosted && environment.EMBODY_HOSTED_PROFILE === "durable";
+  if (hosted) {
+    if (options.verifier) throw new Error("Hosted authentication cannot be overridden");
+    if (![22, 24].includes(Number(process.versions.node.split(".")[0])))
+      throw new Error("Hosted runtime requires Node 22.x or 24.x");
+    if (durable) assertDurablePlugins(definition.plugins);
+    else assertRequestOnlyPlugins(definition.plugins);
+    if (options.storage)
+      throw new Error("Hosted storage cannot be overridden; use runtime PostgreSQL credentials");
+  }
+  if (options.wakeQueue !== undefined && !durable)
+    throw new Error("A wake queue applies only to the hosted durable profile");
   let storage = options.storage;
   if (storage === undefined && environment.DATABASE_URL)
-    storage = new PostgresStorage({ connectionString: environment.DATABASE_URL });
+    storage = new PostgresStorage(
+      {
+        connectionString: environment.DATABASE_URL,
+        ...(hosted
+          ? {
+              max: 5,
+              statement_timeout: 30_000,
+              idle_in_transaction_session_timeout: 30_000,
+              idleTimeoutMillis: 1_000,
+            }
+          : {}),
+      },
+      { schemaMode: environment.EMBODY_HOST_PROFILE === "hosted" ? "verify" : "migrate" },
+    );
+  const wakeQueue = durable
+    ? (options.wakeQueue ??
+      cloudTasksWakeQueue({
+        queue: environment.EMBODY_WAKE_QUEUE!,
+        url: environment.EMBODY_DRAIN_URL!,
+        audience: environment.EMBODY_DRAIN_AUDIENCE!,
+        invokerEmail: environment.EMBODY_DRAIN_INVOKER_EMAIL!,
+      }))
+    : undefined;
+  if (storage !== undefined && wakeQueue !== undefined)
+    storage = wakingStorage(storage, { appId: definition.appId, queue: wakeQueue });
   if (storage === undefined) {
     const filename =
       environment.DATABASE_FILE === ":memory:"
@@ -600,6 +907,7 @@ export async function createAppHost(
   const app = appMetadataOf(definition);
   const kernel = new Kernel({
     plugins: definition.plugins,
+    profile: durable ? "durable" : hosted ? "request-only" : "reference",
     storage,
     ...(app === undefined ? {} : { app }),
   });
@@ -613,6 +921,16 @@ export async function createAppHost(
   }
   const { manifest, generation } = presentation;
   let verifier = options.verifier;
+  if (environment.EMBODY_HOST_PROFILE === "hosted") {
+    verifier = gatewayJwtVerifier({
+      issuer: environment.GATEWAY_JWT_ISSUER!,
+      audience: definition.appId,
+      workspaceId: environment.EMBODY_WORKSPACE_ID!,
+      jwksUrl: environment.GATEWAY_JWKS_URL!,
+      algorithms: ["ES256"],
+      ...(definition.genui === undefined ? {} : { maxTokenAgeSeconds: 60 }),
+    });
+  }
   if (verifier === undefined && environment.NODE_ENV === "development") {
     verifier = localDevVerifier({
       enabled: true,
@@ -644,25 +962,54 @@ export async function createAppHost(
         secret: environment.EMBODY_EVENT_SECRET,
       })
     : undefined;
+  // Durable workers never start: a drain runs one bounded batch when a wake task arrives.
+  const drain =
+    wakeQueue === undefined
+      ? undefined
+      : createDurableDrain({
+          appId: definition.appId,
+          storage,
+          kernel,
+          queue: wakeQueue,
+          audit: (record) => {
+            process.stdout.write(`${JSON.stringify({ type: "embody.drain", ...record })}\n`);
+          },
+        });
   const host = createHost({
     kernel,
     verifier,
     appId: definition.appId,
     version: definition.version,
     environment: environment.NODE_ENV,
+    profile: durable ? "durable" : hosted ? "request-only" : "reference",
+    ...(drain === undefined
+      ? {}
+      : {
+          durable: {
+            verifier: platformInvokerVerifier({
+              audience: environment.EMBODY_DRAIN_AUDIENCE!,
+              invokerEmail: environment.EMBODY_DRAIN_INVOKER_EMAIL!,
+            }),
+            drain: (body: unknown) => drain.drain(body),
+            recover: (orgId: string) => drain.recover(orgId),
+          },
+        }),
+    requestTimeoutMs: hosted ? 60_000 : 30_000,
     ...(definition.genui === undefined ? {} : { presentation }),
     ...(environment.EMBODY_EVENT_SECRET
       ? { eventDelivery: { storage, secret: environment.EMBODY_EVENT_SECRET } }
       : {}),
   });
-  const workflowWorker = new WorkflowWorker({ storage, kernel });
-  const outboxWorker = new OutboxWorker({
-    storage,
-    kernel,
-    producerAppId: definition.appId,
-    ...(eventTransport ? { transport: eventTransport } : {}),
-    maxAttempts: 5,
-  });
+  const workflowWorker = hosted ? undefined : new WorkflowWorker({ storage, kernel });
+  const outboxWorker = hosted
+    ? undefined
+    : new OutboxWorker({
+        storage,
+        kernel,
+        producerAppId: definition.appId,
+        ...(eventTransport ? { transport: eventTransport } : {}),
+        maxAttempts: 5,
+      });
   const deliveryWorker = eventTransport
     ? new DeliveryWorker({ storage, transport: eventTransport, maxAttempts: 5 })
     : undefined;
@@ -685,12 +1032,13 @@ export async function createAppHost(
     if (stopped) return;
     stopped = true;
     registration?.stop();
-    await workflowWorker.stop();
-    await outboxWorker.stop();
+    await workflowWorker?.stop();
+    await outboxWorker?.stop();
     await deliveryWorker?.stop();
     try {
       await host.stop();
     } finally {
+      // Kernel owns storage cleanup, including adapters constructed by this factory.
       await kernel.stop();
     }
   };
@@ -704,11 +1052,15 @@ export async function createAppHost(
       return address;
     },
     async tickEvents(): Promise<void> {
-      await outboxWorker.tick();
+      if (durable) throw new Error("Durable mode drains only when a wake task arrives");
+      if (hosted) throw new Error("Request-only mode has no event delivery/drain");
+      await outboxWorker?.tick();
       await deliveryWorker?.tick();
     },
     async tickWorkflows(): Promise<void> {
-      await workflowWorker.tick();
+      if (durable) throw new Error("Durable mode drains only when a wake task arrives");
+      if (hosted) throw new Error("Request-only mode has no workflow worker");
+      await workflowWorker?.tick();
     },
     async start(): Promise<string> {
       if (address !== undefined) return address;
@@ -719,8 +1071,8 @@ export async function createAppHost(
           host: options.host ?? (environment.NODE_ENV === "production" ? "0.0.0.0" : "127.0.0.1"),
         });
         await registration?.start();
-        await workflowWorker.start();
-        await outboxWorker.start();
+        await workflowWorker?.start();
+        await outboxWorker?.start();
         await deliveryWorker?.start();
         return address;
       } catch (error) {

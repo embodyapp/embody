@@ -3,11 +3,23 @@ import { UnauthenticatedError, ForbiddenError, type Principal } from "@embody/co
 import { hasPermission } from "@embody/cloud-contracts";
 import { AuthChain, createGateway, type GatewayOptions, type RegisteredApp } from "./index.js";
 import { credentialHash, type GatewayStore, type WorkspaceCredential } from "./store.js";
+import { publicSigningKeys } from "./identity.js";
+import { publicEndpointFetch } from "./safe-fetch.js";
+import { jsonLineAuditSink } from "./dispatch.js";
+import type { CatalogApp } from "./store.js";
+import {
+  registerSourceRoutes,
+  type SourceAdmissionOptions,
+  type SourceStore,
+} from "./source-admission.js";
+import { registerDeploymentRoutes, type DeploymentRouteOptions } from "./deployment-routes.js";
+import type { DeploymentStore } from "./deployment.js";
 
 interface RequestContext {
   credential: WorkspaceCredential;
   principal: Principal;
   apps: readonly RegisteredApp[];
+  catalog: readonly CatalogApp[];
 }
 export interface WorkspaceGatewayOptions extends Omit<
   GatewayOptions,
@@ -15,11 +27,26 @@ export interface WorkspaceGatewayOptions extends Omit<
 > {
   readonly store: GatewayStore;
   readonly clock?: { now(): Date };
+  /** M10 authenticated source admission routes; absent means not served. */
+  readonly sources?: SourceAdmissionOptions;
+  /** M12 deployment submission/status/cancel and app status routes; absent means not served. */
+  readonly deployments?: DeploymentRouteOptions;
 }
 /** No positive cache: every new request authenticates and reads the authoritative catalog.
  * ALS snapshots are private to the request, not mutable shared per-workspace registry state.
  */
 export function createWorkspaceGateway(options: WorkspaceGatewayOptions) {
+  if (
+    options.token.algorithm !== "ES256" ||
+    options.token.key instanceof Uint8Array ||
+    options.token.key.type !== "private" ||
+    !options.token.kid ||
+    !options.token.publicJwks
+  )
+    throw new TypeError("Hosted gateway requires asymmetric signing identity and public JWKS");
+  const publicJwks = publicSigningKeys(options.token.publicJwks.keys);
+  if (!publicJwks.keys.some((key) => key.kid === options.token.kid))
+    throw new TypeError("Hosted active signing kid must be published");
   const context = new AsyncLocalStorage<RequestContext>();
   const current = () => {
     const value = context.getStore();
@@ -28,6 +55,10 @@ export function createWorkspaceGateway(options: WorkspaceGatewayOptions) {
   };
   const gateway = createGateway({
     ...options,
+    admission: options.store,
+    fetch: options.fetch ?? publicEndpointFetch,
+    audit: options.audit ?? jsonLineAuditSink(),
+    mcp: { actor: "agent-on-behalf" },
     environment: "production",
     catalogMaxAgeSeconds: 0,
     discoverUnavailable: true,
@@ -52,8 +83,16 @@ export function createWorkspaceGateway(options: WorkspaceGatewayOptions) {
     },
   });
   gateway.get("/health", () => ({ live: true }));
+  gateway.get("/.well-known/jwks.json", (_request, reply) => {
+    reply.header("cache-control", "public, max-age=60");
+    return publicJwks;
+  });
   gateway.addHook("onRequest", (request, reply, done) => {
-    if (request.routeOptions.url === "/health" && request.method === "GET") {
+    if (
+      (request.routeOptions.url === "/health" ||
+        request.routeOptions.url === "/.well-known/jwks.json") &&
+      request.method === "GET"
+    ) {
       done();
       return;
     }
@@ -77,8 +116,10 @@ export function createWorkspaceGateway(options: WorkspaceGatewayOptions) {
       if (!snapshot) throw new UnauthenticatedError();
       const apps = snapshot.apps
         .filter(
-          (app) =>
+          (app): app is CatalogApp & { registration: NonNullable<CatalogApp["registration"]> } =>
             app.state !== "deleted" &&
+            // Reserved before its first release (M13): nothing to discover or dispatch yet.
+            app.registration !== null &&
             credential.grants.some((grant) => hasPermission(grant, app, "app:call")),
         )
         .map((app) => ({
@@ -95,12 +136,46 @@ export function createWorkspaceGateway(options: WorkspaceGatewayOptions) {
               ? ("healthy" as const)
               : ("unhealthy" as const),
         }));
-      return { credential, principal: credential.principal, apps };
+      return { credential, principal: credential.principal, apps, catalog: snapshot.apps };
     };
     void authenticate().then(
       (value) => context.run(value, done),
       (error) => done(error as Error),
     );
   });
+  if (options.sources) {
+    const store =
+      options.sources.store ??
+      ("admitSource" in options.store ? (options.store as unknown as SourceStore) : undefined);
+    if (!store) throw new TypeError("Source admission requires a SourceStore");
+    registerSourceRoutes(gateway, {
+      current,
+      admission: options.store,
+      store,
+      objects: options.sources.objects,
+      clock: options.clock ?? { now: () => new Date() },
+      ...(options.sources.storageTimeoutMs === undefined
+        ? {}
+        : { storageTimeoutMs: options.sources.storageTimeoutMs }),
+    });
+  }
+  if (options.deployments) {
+    const store =
+      options.deployments.store ??
+      ("submitDeployment" in options.store
+        ? (options.store as unknown as DeploymentStore & Pick<SourceStore, "source">)
+        : undefined);
+    if (!store) throw new TypeError("Deployment routes require a DeploymentStore");
+    registerDeploymentRoutes(gateway, {
+      current,
+      admission: options.store,
+      store,
+      queue: options.deployments.queue,
+      clock: options.clock ?? { now: () => new Date() },
+      ...(options.deployments.storageTimeoutMs === undefined
+        ? {}
+        : { storageTimeoutMs: options.deployments.storageTimeoutMs }),
+    });
+  }
   return gateway;
 }

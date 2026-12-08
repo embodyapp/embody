@@ -1,41 +1,30 @@
 import { createHash } from "node:crypto";
 import { z } from "zod";
 
-/** Contract policy, not evidence that infrastructure enforces these limits. */
-export const HOSTED_PROFILE = Object.freeze({
-  version: "request-only-v1",
-  scaffold: "create-embody-app@0.1.0",
-  nodeMajors: Object.freeze([22, 24] as const),
-  maxSubmissionBytes: 16_384,
-  maxSourceBytes: 10 * 1024 * 1024,
-  maxExpandedSourceBytes: 50 * 1024 * 1024,
-  maxSourceFiles: 2_000,
-  maxBuildSeconds: 600,
-  maxBuildOutputBytes: 500 * 1024 * 1024,
-  actionDeadlineSeconds: 30,
-  requestDeadlineSeconds: 60,
-  databaseConnectionsPerInstance: 5,
-  maxInstancesPerApp: 3,
-  maxAppsPerWorkspace: 5,
-  maxSecretReferences: 32,
-  maxStageAttempts: 3,
-  retryDelaySeconds: Object.freeze([5, 30] as const),
-  sourceRetentionDays: 7,
-  deploymentRetentionDays: 90,
-  inactiveReleaseRetentionDays: 30,
-  logRetentionDays: 14,
-});
+import {
+  HOSTED_PROFILE,
+  WorkspaceIdSchema,
+  AppIdSchema,
+  ReleaseIdSchema,
+  DeploymentIdSchema,
+  DigestSchema,
+} from "./profile.js";
+export {
+  HOSTED_PROFILE,
+  WorkspaceIdSchema,
+  AppIdSchema,
+  ReleaseIdSchema,
+  DeploymentIdSchema,
+  DigestSchema,
+} from "./profile.js";
+export * from "./source.js";
+export * from "./build.js";
+import { ArtifactManifestSchema } from "./build.js";
 
-const id = (prefix: string) => z.string().regex(new RegExp(`^${prefix}_[a-z0-9]{8,64}$`));
-export const WorkspaceIdSchema = id("ws").brand<"WorkspaceId">();
-export const AppIdSchema = id("app").brand<"AppId">();
-export const ReleaseIdSchema = id("rel").brand<"ReleaseId">();
-export const DeploymentIdSchema = id("dep").brand<"DeploymentId">();
-export const DigestSchema = z.string().regex(/^sha256:[a-f0-9]{64}$/);
 const generation = z.number().int().min(0).max(Number.MAX_SAFE_INTEGER);
 const binding = { workspaceId: WorkspaceIdSchema, appId: AppIdSchema };
 const version = z.literal(1);
-export const CapabilitiesSchema = z.strictObject({
+export const RequestOnlyCapabilitiesSchema = z.strictObject({
   profile: z.literal("request-only-v1"),
   crud: z.boolean(),
   boundedActions: z.boolean(),
@@ -46,6 +35,27 @@ export const CapabilitiesSchema = z.strictObject({
   persistentLocalState: z.literal(false),
   genui: z.literal(false),
 });
+/**
+ * M20 durable profile (M11 manifest amendment): events, subscriptions and workflows may be
+ * declared; build admission requires each flag to match the built app exactly.
+ */
+export const DurableCapabilitiesSchema = z.strictObject({
+  profile: z.literal("durable-v1"),
+  crud: z.boolean(),
+  boundedActions: z.boolean(),
+  workflows: z.boolean(),
+  events: z.boolean(),
+  subscriptions: z.boolean(),
+  schedules: z.literal(false),
+  appToAppRpc: z.literal(false),
+  persistentLocalState: z.literal(false),
+  genui: z.literal(false),
+});
+export const CapabilitiesSchema = z.discriminatedUnion("profile", [
+  RequestOnlyCapabilitiesSchema,
+  DurableCapabilitiesSchema,
+]);
+export type Capabilities = z.infer<typeof CapabilitiesSchema>;
 export const SecretReferenceSchema = z.strictObject({
   version,
   ...binding,
@@ -94,6 +104,8 @@ export const ReleaseManifestSchema = z
     scaffold: z.literal(HOSTED_PROFILE.scaffold),
     nodeMajor: z.union([z.literal(22), z.literal(24)]),
     capabilities: CapabilitiesSchema,
+    /** Admitted M11 artifact manifest (profile, events, subscriptions, workflow versions). */
+    artifact: ArtifactManifestSchema.optional(),
     secretReferences,
   })
   .refine(secretsMatchBinding, "Secret references must be unique and app/workspace bound");
@@ -122,10 +134,11 @@ export const PublicErrorCodeSchema = z.enum([
   "BUILD_FAILED",
   "CHECK_FAILED",
   "DEPENDENCY_UNAVAILABLE",
+  "ROLLBACK_INCOMPATIBLE",
 ]);
 const publicMessages: Record<z.infer<typeof PublicErrorCodeSchema>, string> = {
   INVALID_INPUT: "Invalid deployment request.",
-  UNSUPPORTED_PROFILE: "Use the supported request-only scaffold and capabilities.",
+  UNSUPPORTED_PROFILE: "Use a supported hosted scaffold profile and capabilities.",
   FORBIDDEN: "Permission denied.",
   NOT_FOUND: "Resource not found.",
   IDEMPOTENCY_CONFLICT: "Submission key already binds a different request.",
@@ -135,6 +148,8 @@ const publicMessages: Record<z.infer<typeof PublicErrorCodeSchema>, string> = {
   BUILD_FAILED: "Build failed; inspect authorized deployment logs.",
   CHECK_FAILED: "Release readiness check failed.",
   DEPENDENCY_UNAVAILABLE: "Deployment dependency unavailable; retry status lookup.",
+  ROLLBACK_INCOMPATIBLE:
+    "Rollback target is no longer retained or is incompatible with current data or workflows.",
 };
 export const PublicErrorSchema = z
   .strictObject({
@@ -200,6 +215,11 @@ export const DeploymentTransitionSchema = z
 export const AppStatusSchema = z.strictObject({
   version,
   ...binding,
+  /** The app's CLI/MCP namespace (M14: lets the CLI resolve `--app <name>`). Not an identity. */
+  name: z
+    .string()
+    .regex(/^[a-z][a-z0-9-]{0,62}$/)
+    .optional(),
   generation,
   lifecycleFence: generation,
   status: z.enum(["enabled", "disabled", "deleted"]),
