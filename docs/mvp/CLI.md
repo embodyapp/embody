@@ -77,6 +77,10 @@ Global options (accepted anywhere on the command line, as `--name value` or `--n
 | `embody apps releases <name\|app_id>` | `app:read` | The latest 100 releases: version, release ID, time, who deployed, which is active and which version a rollback restored |
 | `embody apps list` / `apps inspect <name>` | `app:call` | Unchanged: the callable catalog (namespaces) and an app's manifest |
 | `embody <app> <entity> create\|get\|list\|update\|delete …`, `embody <app> <action> …`, workflow `start\|status\|cancel\|retry` | `app:call` + scopes | Unchanged; see the [CLI reference](../developer-tools/01-cli-reference.md) |
+| `embody logs <name\|app_id> [--request <id> \| --deployment <dep_id>] [--limit <n>] [--since <iso>] [--cursor <c>]` | `deployment:read` | Platform records plus the gateway's and the app's runtime lines, newest first, paged; `--request` traces one call end to end ([MANAGEMENT](./MANAGEMENT.md#logs)) |
+| `embody audit <name\|app_id> [--actor <id>] [--outcome <o>] [--request <id>] [--limit <n>] [--since <iso>] [--cursor <c>]` | `audit:read` (operator) | Who did what, for whom, when, with what outcome (`success`, `failure`, `denied`, `unknown`); 90 days ([MANAGEMENT](./MANAGEMENT.md#audit-trail)) |
+| `embody deployments logs <dep_id> --app <name\|app_id> [--attempt <n>]` | `deployment:read` | The bounded, redacted build log of one attempt |
+| `embody secrets list\|set\|rotate\|revoke …`, `embody apps disable\|enable\|delete\|deletion …`, `embody rollout <app>` | see [MANAGEMENT](./MANAGEMENT.md) | M15 secrets (values on stdin only) and app lifecycle |
 | `embody mcp setup [--app <name>] [--write <file>] [--name <server>]` | none (no request) | Prints the workspace (or app) MCP URL and the Claude Code configuration; `--write` stores it with the credential in a new `0600` file |
 | `embody source pack\|upload …` | `deployment:submit` (upload) | M10 commands, unchanged except that workspace URLs now work |
 
@@ -124,7 +128,7 @@ Human output goes to stdout (results) and stderr (progress, hints, errors). With
 | 10 | `waitTimeout` | `--wait-timeout` elapsed; the deployment is still running on the server |
 | 130 | `interrupted` | Ctrl-C: local waiting stopped; nothing was cancelled |
 
-Deployment failure hints map the [M02 public codes](./CONTRACTS.md): `BUILD_FAILED` (install/build with the recipe locally: `pnpm install --frozen-lockfile && pnpm build`), `INVALID_INPUT` (lockfile, files or an expired upload), `UNSUPPORTED_PROFILE` (declaration mismatch), `LIMIT_EXCEEDED`, `CHECK_FAILED` (the app did not start or report ready, the name differs, or a migration was refused), `STALE_GENERATION` (another deploy won: deploy again), `DEPENDENCY_UNAVAILABLE` (`--retry`). Build logs are not exposed yet (`embody logs` is M15).
+Deployment failure hints map the [M02 public codes](./CONTRACTS.md): `BUILD_FAILED` (install/build with the recipe locally: `pnpm install --frozen-lockfile && pnpm build`), `INVALID_INPUT` (lockfile, files or an expired upload), `UNSUPPORTED_PROFILE` (declaration mismatch), `LIMIT_EXCEEDED`, `CHECK_FAILED` (the app did not start or report ready, the name differs, or a migration was refused), `STALE_GENERATION` (another deploy won: deploy again), `DEPENDENCY_UNAVAILABLE` (`--retry`). `embody deployments logs <dep_id>` shows the redacted build log; `embody logs <app> --deployment <dep_id>` shows the candidate's runtime lines.
 
 ### JSON examples
 
@@ -228,5 +232,5 @@ The local topology ([`infra/mvp/m14`](../../infra/mvp/m14/)) is the real hosted 
 
 ## Not yet proven / later tasks
 
-- **M15:** `embody logs`, `secrets set`, `apps disable|delete`. Build logs for failed deployments.
+- **Logs card live run:** `embody logs --request` against the real Cloud Logging adapter on the M13/M14 topology (local cases pass; see [MANAGEMENT](./MANAGEMENT.md)).
 - App reservation and key issuance stay operator steps for the invite-only MVP (no signup or OAuth, README).
