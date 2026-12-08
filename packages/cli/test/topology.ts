@@ -171,7 +171,7 @@ export async function topology(options: TopologyOptions = {}) {
   });
   const clock = new Clock();
   const workspace = `ws_${randomUUID().replaceAll("-", "").slice(0, 16)}`;
-  const store = new MemoryGatewayStore();
+  const store = new MemoryGatewayStore(undefined, clock);
   await store.createWorkspace(workspace);
   await store.putApp(
     {

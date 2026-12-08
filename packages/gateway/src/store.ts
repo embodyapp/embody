@@ -347,7 +347,7 @@ export class MemoryGatewayStore
     if (!this.workspaces.has(workspace)) throw new NotFoundError("Workspace not found");
     const key = `${workspace}/${record.requestId}`;
     if (this.admissions.has(key)) throw new ConflictError("Request already admitted");
-    const now = Date.now();
+    const now = this.clock.now().getTime();
     const prior = this.quotas.get(workspace);
     const quota = prior && prior.reset > now ? prior : { count: 0, reset: now + 60_000 };
     const active = [...this.admissions.values()].filter(
@@ -375,7 +375,14 @@ export class MemoryGatewayStore
         admittedAt: prior.admittedAt,
       });
   }
-  public constructor(private readonly policy: GatewayRegistryOptions = defaultPolicy) {}
+  /**
+   * @param clock stamps admissions and quota windows (tests pass the same clock as the
+   *   controller so audit and deployment times agree; PostgreSQL uses the database clock).
+   */
+  public constructor(
+    private readonly policy: GatewayRegistryOptions = defaultPolicy,
+    private readonly clock: { now(): Date } = { now: () => new Date() },
+  ) {}
   public async createWorkspace(workspaceId: string): Promise<Workspace> {
     id(workspaceId);
     if (this.workspaces.has(workspaceId)) throw new ConflictError("Workspace exists");

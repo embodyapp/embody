@@ -860,6 +860,71 @@ describe("M13 review B1: durable wakes follow the active release through the sta
   });
 });
 
+describe("M15.e a disabled app's queued work never runs; a stopped workspace's work is held", () => {
+  it("delayed steps and deliveries for a disabled app are acknowledged without waking it", async () => {
+    const h = await releaseHarness();
+    const { publicKey, privateKey } = await generateKeyPair("RS256");
+    const invoker = `${h.names.invokerAccount}@embody-cloud.iam.gserviceaccount.com`;
+    const stable = wakeUrl(platform.wakeBaseUrl!, h.workspaceId, APP);
+    const token = () =>
+      new SignJWT({ email: invoker, email_verified: true })
+        .setProtectedHeader({ alg: "RS256" })
+        .setIssuer("https://accounts.google.com")
+        .setAudience(stable)
+        .setIssuedAt()
+        .setExpirationTime("10m")
+        .sign(privateKey);
+    const forwarded: string[] = [];
+    const worker = createDeploymentWorker({
+      controller: h.controller,
+      verifier: platformInvokerVerifier({
+        audience: "https://unused",
+        invokerEmail: "x@y",
+        key: publicKey,
+      }),
+      wake: {
+        baseUrl: platform.wakeBaseUrl!,
+        invokerFor: () => invoker,
+        mint: () => Promise.reject(new Error("a disabled or stopped app must not be woken")),
+        store: h.store,
+        verifier: (audience, email) =>
+          platformInvokerVerifier({ audience, invokerEmail: email, key: publicKey }),
+        fetch: ((url: string) => {
+          forwarded.push(String(url));
+          return Promise.resolve(new Response("{}"));
+        }) as typeof fetch,
+      },
+    });
+    const wake = async (payload: unknown) =>
+      worker.inject({
+        method: "POST",
+        url: `/_embody/wake/${h.workspaceId}/${APP}`,
+        headers: { authorization: `Bearer ${await token()}` },
+        payload: payload as Record<string, unknown>,
+      });
+    // Emergency stop first: the work is held (503 + Retry-After), never dropped or run.
+    await h.store.setStop(h.workspaceId as `ws_${string}`, true, "platform-operator", new Date());
+    const held = await wake({ v: 1, kind: "step", item: "delayed-step" });
+    expect([held.statusCode, held.headers["retry-after"]]).toEqual([503, "300"]);
+    await h.store.setStop(h.workspaceId as `ws_${string}`, false, "platform-operator", new Date());
+    // Disabled: a delayed workflow step and a pending event delivery are acknowledged (the queue
+    // drops the task) without minting a token or contacting the app.
+    const snapshot = await h.store.snapshot(h.workspaceId);
+    const app = snapshot!.apps.find((a) => a.appId === APP)!;
+    await h.store.putApp({ ...app, state: "disabled" }, app.revision);
+    for (const task of [
+      { v: 1, kind: "step", item: "delayed-step" },
+      { v: 1, kind: "delivery", item: "pending-delivery" },
+    ]) {
+      const response = await wake(task);
+      expect(response.statusCode).toBe(200);
+      expect(response.json()).toEqual({ outcome: "disabled" });
+    }
+    expect(forwarded).toEqual([]);
+    await worker.close();
+  });
+});
+
 describe("M13 re-review N1: the wake route binds each app's own invoker", () => {
   it("app B's invoker cannot drive app A's route, even with A's audience on A's path", async () => {
     const h = await releaseHarness();
