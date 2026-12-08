@@ -69,6 +69,10 @@ import {
   type SubmitInput,
 } from "./deployment.js";
 import {
+  MAX_APP_SERVICES,
+  auditEntry,
+  auditFilter,
+  logFilter,
   decideLifecycle,
   decideRevoke,
   decideSecretWrite,
@@ -85,6 +89,8 @@ import {
   releasedForDeletion,
   requestEntry,
   revokedForDeletion,
+  type AppService,
+  type AuditQuery,
   type LifecycleInput,
   type LifecycleResult,
   type LogQuery,
@@ -92,7 +98,7 @@ import {
   type SecretRecord,
   type StopScope,
 } from "./management.js";
-import type { AppDeletionReceipt, LogEntry } from "@embody/cloud-contracts";
+import type { AppDeletionReceipt, AuditEntry, LogEntry } from "@embody/cloud-contracts";
 
 export interface Workspace {
   readonly id: string;
@@ -1142,8 +1148,36 @@ export class MemoryGatewayStore
       )
       .map(deploymentEntry);
     return [...requests, ...deployments]
-      .filter((entry) => olderThan(entry, query.before))
+      .filter((entry) => olderThan(entry, query.before) && logFilter(query, entry))
       .sort(newestFirst)
+      .slice(0, limit)
+      .map(clone);
+  }
+  public async appServices(workspaceId: string, appId: string): Promise<readonly AppService[]> {
+    id(workspaceId);
+    return [...this.deployments.values()]
+      .filter((d) => d.workspaceId === workspaceId && d.appId === appId && d.candidate?.service)
+      .sort((a, b) => (a.updatedAt < b.updatedAt ? 1 : a.updatedAt > b.updatedAt ? -1 : 0))
+      .slice(0, MAX_APP_SERVICES)
+      .map((d) => ({ deploymentId: d.deploymentId, service: d.candidate!.service }));
+  }
+  public async auditLog(query: AuditQuery): Promise<readonly AuditEntry[]> {
+    id(query.workspaceId);
+    const limit = LOG_LIMIT(query.limit) + 1;
+    const aliases = new Set([query.appId, ...(query.aliases ?? [])]);
+    return [...this.admissions.values()]
+      .filter(
+        (entry) =>
+          entry.record.orgId === query.workspaceId &&
+          entry.record.appId !== undefined &&
+          aliases.has(entry.record.appId) &&
+          entry.admittedAt >= query.since,
+      )
+      .map((entry) => auditEntry(entry.record, entry.admittedAt))
+      .filter((entry): entry is AuditEntry => entry !== null && auditFilter(query, entry))
+      .sort((a, b) =>
+        newestFirst({ time: a.time, id: a.requestId }, { time: b.time, id: b.requestId }),
+      )
       .slice(0, limit)
       .map(clone);
   }
@@ -1419,7 +1453,7 @@ export class PostgresGatewayStore
       // workspace, so the audit (and the logs read from it) stay bounded without a periodic job.
       await client.query(
         `DELETE FROM embody_platform_audit WHERE ctid IN (SELECT ctid FROM embody_platform_audit
-          WHERE workspace_id=$1 AND completed AND admitted_at < clock_timestamp() - interval '${HOSTED_PROFILE.logRetentionDays} days' LIMIT 20)`,
+          WHERE workspace_id=$1 AND completed AND admitted_at < clock_timestamp() - interval '${HOSTED_PROFILE.auditRetentionDays} days' LIMIT 20)`,
         [record.orgId],
       );
       await client.query("COMMIT");
@@ -2622,8 +2656,55 @@ export class PostgresGatewayStore
       )
     ).rows.map((row) => deploymentEntry(row.document));
     return [...requests, ...deployments]
-      .filter((entry) => olderThan(entry, query.before))
+      .filter((entry) => olderThan(entry, query.before) && logFilter(query, entry))
       .sort(newestFirst)
+      .slice(0, limit);
+  }
+  public async appServices(workspaceId: string, appId: string): Promise<readonly AppService[]> {
+    id(workspaceId);
+    return (
+      await this.pool.query<{ deployment: string; service: string }>(
+        `SELECT document->>'deploymentId' AS deployment, document->'candidate'->>'service' AS service
+        FROM embody_platform_deployments WHERE workspace_id=$1 AND app_id=$2
+          AND document->'candidate'->>'service' IS NOT NULL
+        ORDER BY document->>'updatedAt' DESC LIMIT $3`,
+        [workspaceId, appId, MAX_APP_SERVICES],
+      )
+    ).rows.map((row) => ({ deploymentId: row.deployment, service: row.service }));
+  }
+  public async auditLog(query: AuditQuery): Promise<readonly AuditEntry[]> {
+    id(query.workspaceId);
+    const limit = LOG_LIMIT(query.limit) + 1;
+    const aliases = [query.appId, ...(query.aliases ?? [])];
+    const before = query.before?.time ?? null;
+    // The filters run in SQL so a busy app's page is not starved by other actors' rows.
+    const rows = (
+      await this.pool.query<{ document: AuditRecord; admitted: string }>(
+        `SELECT document, to_char(admitted_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS admitted
+        FROM embody_platform_audit WHERE workspace_id=$1 AND document->>'appId' = ANY($2::text[])
+          AND admitted_at >= $3::timestamptz AND ($4::timestamptz IS NULL OR admitted_at <= $4::timestamptz)
+          AND ($5::text IS NULL OR document->>'actorId' = $5 OR document->>'subjectId' = $5)
+          AND ($6::text IS NULL OR (CASE WHEN document->>'outcome' = 'failure' AND document->>'errorCode' = 'FORBIDDEN' THEN 'denied' ELSE document->>'outcome' END) = $6)
+          AND ($7::text IS NULL OR request_id = $7)
+        ORDER BY admitted_at DESC, request_id DESC LIMIT $8`,
+        [
+          query.workspaceId,
+          aliases,
+          query.since,
+          before,
+          query.actorId ?? null,
+          query.outcome ?? null,
+          query.requestId ?? null,
+          limit + 50,
+        ],
+      )
+    ).rows;
+    return rows
+      .map((row) => auditEntry(row.document, row.admitted))
+      .filter((entry): entry is AuditEntry => entry !== null && auditFilter(query, entry))
+      .sort((a, b) =>
+        newestFirst({ time: a.time, id: a.requestId }, { time: b.time, id: b.requestId }),
+      )
       .slice(0, limit);
   }
   public async setStop(

@@ -410,6 +410,8 @@ export interface ReleasePlatform {
    * route, which forwards them to the active release (required for durable apps).
    */
   readonly wakeBaseUrl?: string;
+  /** GCP project ID: candidates write it into their logs' trace field (`EMBODY_LOG_PROJECT`). */
+  readonly logProject?: string;
 }
 export interface ReleaseStagesOptions {
   readonly platform: ReleasePlatform;
@@ -604,6 +606,9 @@ export class ReleaseStages implements DeploymentStages {
         { name: "EMBODY_WORKSPACE_ID", value: record.workspaceId },
         { name: "GATEWAY_JWT_ISSUER", value: platform.jwtIssuer },
         { name: "GATEWAY_JWKS_URL", value: platform.jwksUrl },
+        ...(platform.logProject
+          ? [{ name: "EMBODY_LOG_PROJECT", value: platform.logProject }]
+          : []),
         { name: "DATABASE_URL", secret: { secret: names.databaseSecret, version: "latest" } },
         ...(wake
           ? [

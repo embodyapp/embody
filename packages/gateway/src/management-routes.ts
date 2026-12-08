@@ -7,7 +7,9 @@ import {
   SecretRevokeSchema,
   SecretWriteSchema,
   type AppDeletionReceipt,
+  type AuditPage,
   type DeploymentLog,
+  type LogEntry,
   type LogPage,
   type Permission,
   type SecretList,
@@ -21,7 +23,9 @@ import {
   type DeploymentWakeHook,
 } from "./deployment.js";
 import {
+  auditSince,
   decodeCursor,
+  encodeCursor,
   logPage,
   logSince,
   secretStatus,
@@ -31,6 +35,19 @@ import {
   type SecretVault,
 } from "./management.js";
 import type { CatalogApp } from "./store.js";
+import type { LogProvider } from "./runtime-logs.js";
+
+/** Runtime logs (logs card): the provider's gateway and app lines beside platform records. */
+export interface LogRouteOptions {
+  readonly provider: LogProvider;
+  /**
+   * Include the provider console URL of each query (`consoleUrl`). For operator-run gateways
+   * only: the URL names internal services and opens with the reader's own cloud access.
+   */
+  readonly consoleLinks?: boolean;
+  /** Bound on the provider read; past it the page has platform records only (default 8 s). */
+  readonly timeoutMs?: number;
+}
 
 export interface SecretRouteOptions {
   readonly vault: SecretVault;
@@ -54,18 +71,18 @@ type Scope = {
 interface ManagementKit {
   readonly prefix: string;
   readonly routeOptions: object;
-  authorize(
+  authorize: (
     request: FastifyRequest,
     permission: Permission,
     options?: { readonly mutation?: boolean; readonly allowDeleted?: boolean },
-  ): Scope;
-  audited<T>(
+  ) => Scope;
+  audited: <T>(
     request: FastifyRequest,
     reply: FastifyReply,
     scope: Scope,
     target: string,
     work: () => Promise<T>,
-  ): Promise<T>;
+  ) => Promise<T>;
   recover(workspace: string): Promise<void>;
   submitRedeploy(
     scope: Scope,
@@ -79,6 +96,7 @@ interface ManagementKit {
   readonly wake: DeploymentWakeHook;
   readonly secrets?: SecretRouteOptions;
   readonly buildLogs?: BuildLogReader;
+  readonly logs?: LogRouteOptions;
 }
 
 function bounded<T>(promise: Promise<T>, ms: number): Promise<T> {
@@ -100,7 +118,8 @@ const opaque = (error: unknown): never => {
  * M15 management routes (docs/mvp/MANAGEMENT.md), with the M12 order on every request:
  * authenticate → exact app grant → durable quota/audit admission → store. Lifecycle changes are
  * one store transaction (catalog, fences, deployment cancellation, delete retention and wakes);
- * secret values are write-only and go straight to the vault; logs come from platform records only.
+ * secret values are write-only and go straight to the vault; logs are platform records plus, when
+ * configured, the provider's runtime lines for this one app (`LogProvider`).
  */
 export function registerManagementRoutes(app: FastifyInstance, kit: ManagementKit): void {
   const { prefix, routeOptions, authorize, audited, store, clock, timeout } = kit;
@@ -359,39 +378,157 @@ export function registerManagementRoutes(app: FastifyInstance, kit: ManagementKi
 
   // Logs ------------------------------------------------------------------------------------------
 
-  app.get(`${prefix}/logs`, routeOptions, async (request, reply) => {
-    const scope = authorize(request, "deployment:read");
+  const REQUEST_ID = /^[A-Za-z0-9_.:-]{1,128}$/;
+  /** Query keys checked to be single strings from an allowed set. */
+  const queryOf = (request: FastifyRequest, keys: readonly string[]) => {
     const query = request.query as Record<string, unknown>;
-    const known = new Set(["limit", "cursor", "since"]);
+    const known = new Set(keys);
     if (Object.keys(query).some((key) => !known.has(key) || typeof query[key] !== "string"))
       throw new DeploymentError("INVALID_INPUT");
-    const limitText = query["limit"] as string | undefined;
-    const limit = limitText === undefined ? MANAGEMENT_LIMITS.defaultLogEntries : Number(limitText);
+    return query as Record<string, string | undefined>;
+  };
+  const limitOf = (text: string | undefined) => {
+    const limit = text === undefined ? MANAGEMENT_LIMITS.defaultLogEntries : Number(text);
     if (!Number.isInteger(limit) || limit < 1 || limit > MANAGEMENT_LIMITS.maxLogEntries)
       throw new DeploymentError("INVALID_INPUT");
-    const before = decodeCursor(query["cursor"] as string | undefined);
-    const since = logSince(clock.now(), query["since"] as string | undefined);
+    return limit;
+  };
+
+  app.get(`${prefix}/logs`, routeOptions, async (request, reply) => {
+    const scope = authorize(request, "deployment:read");
+    const query = queryOf(request, ["limit", "cursor", "since", "requestId", "deploymentId"]);
+    const limit = limitOf(query["limit"]);
+    const before = decodeCursor(query["cursor"]);
+    const since = logSince(clock.now(), query["since"]);
+    const requestId = query["requestId"];
+    const deploymentId = query["deploymentId"];
+    if (requestId !== undefined && !REQUEST_ID.test(requestId))
+      throw new DeploymentError("INVALID_INPUT");
+    if (deploymentId !== undefined && !/^dep_[a-z0-9]{8,64}$/.test(deploymentId))
+      throw new DeploymentError("INVALID_INPUT");
+    if (requestId !== undefined && deploymentId !== undefined)
+      throw new DeploymentError("INVALID_INPUT");
     const name = scope.target?.name ?? scope.target?.registration?.appId;
+    const aliases = name ? [name] : [];
+    const filters = {
+      ...(requestId ? { requestId } : {}),
+      ...(deploymentId ? { deploymentId } : {}),
+    };
     // Admitted like every management request: log reads count against the workspace quota and
     // are themselves audited (M15.d).
-    const entries = await audited(request, reply, scope, "app.logs", () =>
-      bounded(
+    type Gathered = {
+      readonly entries: readonly LogEntry[];
+      readonly runtime: NonNullable<LogPage["runtime"]>;
+      readonly consoleUrl?: string;
+    };
+    const result = await audited(request, reply, scope, "app.logs", async (): Promise<Gathered> => {
+      const platform = bounded(
         store.appLogs({
+          workspaceId: scope.workspace,
+          appId: scope.appId,
+          aliases,
+          limit,
+          ...(before ? { before } : {}),
+          since,
+          ...filters,
+        }),
+        timeout,
+      ).catch(opaque);
+      const provider = kit.logs?.provider;
+      if (!provider) return { entries: await platform, runtime: "not-configured" };
+      const services = await bounded(
+        store.appServices(scope.workspace, scope.appId),
+        timeout,
+      ).catch(opaque);
+      const runtimeQuery = {
+        workspaceId: scope.workspace,
+        appId: scope.appId,
+        aliases,
+        services,
+        since,
+        ...filters,
+      };
+      const runtime = bounded(
+        provider.query({
+          ...runtimeQuery,
+          limit,
+          ...(before ? { before } : {}),
+          signal: AbortSignal.timeout(kit.logs?.timeoutMs ?? 8_000),
+        }),
+        kit.logs?.timeoutMs ?? 8_000,
+      ).then(
+        (entries) => ({ entries, ok: true as const }),
+        // A provider outage never hides the platform's own records.
+        () => ({ entries: [], ok: false as const }),
+      );
+      const [own, extra] = await Promise.all([platform, runtime]);
+      let consoleUrl: string | undefined;
+      if (kit.logs?.consoleLinks)
+        try {
+          consoleUrl = provider.consoleUrl?.(runtimeQuery);
+        } catch {
+          consoleUrl = undefined;
+        }
+      return {
+        entries: [...own, ...extra.entries],
+        runtime: extra.ok ? "included" : "unavailable",
+        ...(consoleUrl && consoleUrl.length <= 4096 ? { consoleUrl } : {}),
+      };
+    });
+    const page: LogPage = {
+      version: 1,
+      workspaceId: scope.workspace as LogPage["workspaceId"],
+      appId: scope.appId as LogPage["appId"],
+      ...logPage(result.entries, limit),
+      runtime: result.runtime,
+      ...(result.consoleUrl ? { consoleUrl: result.consoleUrl } : {}),
+    };
+    return reply.status(200).send(page);
+  });
+
+  // Audit (logs card): who did what, when, with what outcome. Operators only.
+  app.get(`${prefix}/audit`, routeOptions, async (request, reply) => {
+    const scope = authorize(request, "audit:read");
+    const query = queryOf(request, ["limit", "cursor", "since", "actor", "outcome", "requestId"]);
+    const limit = limitOf(query["limit"]);
+    const before = decodeCursor(query["cursor"]);
+    const since = auditSince(clock.now(), query["since"]);
+    const actorId = query["actor"];
+    const outcome = query["outcome"];
+    const requestId = query["requestId"];
+    if (actorId !== undefined && (actorId.length < 1 || actorId.length > 200))
+      throw new DeploymentError("INVALID_INPUT");
+    if (outcome !== undefined && !/^[a-z:_-]{1,40}$/.test(outcome))
+      throw new DeploymentError("INVALID_INPUT");
+    if (requestId !== undefined && !REQUEST_ID.test(requestId))
+      throw new DeploymentError("INVALID_INPUT");
+    const name = scope.target?.name ?? scope.target?.registration?.appId;
+    const entries = await audited(request, reply, scope, "app.audit", () =>
+      bounded(
+        store.auditLog({
           workspaceId: scope.workspace,
           appId: scope.appId,
           ...(name ? { aliases: [name] } : {}),
           limit,
           ...(before ? { before } : {}),
           since,
+          ...(actorId ? { actorId } : {}),
+          ...(outcome ? { outcome } : {}),
+          ...(requestId ? { requestId } : {}),
         }),
         timeout,
       ).catch(opaque),
     );
-    const page: LogPage = {
+    const pageEntries = entries.slice(0, limit);
+    const last = pageEntries.at(-1);
+    const page: AuditPage = {
       version: 1,
-      workspaceId: scope.workspace as LogPage["workspaceId"],
-      appId: scope.appId as LogPage["appId"],
-      ...logPage(entries, limit),
+      workspaceId: scope.workspace as AuditPage["workspaceId"],
+      appId: scope.appId as AuditPage["appId"],
+      entries: pageEntries,
+      ...(entries.length > limit && last
+        ? { nextCursor: encodeCursor({ time: last.time, id: last.requestId }) }
+        : {}),
     };
     return reply.status(200).send(page);
   });

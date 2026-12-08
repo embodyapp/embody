@@ -339,7 +339,8 @@ export type Permission =
   | "app:delete"
   | "secret:write"
   | "secret:list"
-  | "secret:read";
+  | "secret:read"
+  | "audit:read";
 const grants: Record<Role, readonly Permission[]> = {
   "app-caller": ["app:call", "app:read"],
   deployer: [
@@ -360,6 +361,7 @@ const grants: Record<Role, readonly Permission[]> = {
     "app:delete",
     "secret:write",
     "secret:list",
+    "audit:read",
   ],
 };
 export interface ScopedGrant {

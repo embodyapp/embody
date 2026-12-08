@@ -15,6 +15,8 @@ import {
   MemorySourceObjectStore,
   customerSecretName,
   createWorkspaceGateway,
+  structuredLogger,
+  type MemoryLogProvider,
   hostedSigningIdentity,
   newCredential,
   type BuildConfig,
@@ -158,6 +160,8 @@ export interface TopologyOptions {
   readonly buildLog?: string;
   /** The gateway's fetch to app endpoints (M15: count app contacts). */
   readonly appFetch?: typeof fetch;
+  /** Logs card: the gateway writes structured lines here (service `gateway`) and reads them back. */
+  readonly logs?: MemoryLogProvider;
 }
 export const accessor = (appId: string) => `rt-${appId}@test`;
 /** Gateway, controller and build provider; `pump()` runs due controller tasks like a queue. */
@@ -234,8 +238,19 @@ export async function topology(options: TopologyOptions = {}) {
     clock,
     sources: { objects },
     ...(options.appFetch ? { fetch: options.appFetch } : {}),
+    ...(options.logs
+      ? {
+          log: structuredLogger({
+            component: "gateway",
+            project: "embody-cloud",
+            now: clock.now,
+            write: (line) => options.logs!.ingest("gateway", line),
+          }),
+        }
+      : {}),
     deployments: {
       queue,
+      ...(options.logs ? { logs: { provider: options.logs, consoleLinks: true } } : {}),
       ...(options.vault
         ? {
             secrets: {

@@ -249,6 +249,34 @@ export interface AuditSink {
   append(record: AuditRecord): void;
 }
 
+/**
+ * Writes a completed audit record for a request that was refused before admission. Never
+ * throws and never waits more than `ms`: the refusal itself must not depend on the audit store.
+ */
+export async function recordDenied(
+  admission: DispatchAdmission,
+  record: AuditRecord,
+  ms = 2_000,
+): Promise<void> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    await Promise.race([
+      (async () => {
+        await admission.admit({ ...record, outcome: "unknown", durationMs: 0 });
+        await admission.complete(record);
+      })(),
+      new Promise<void>((resolve) => {
+        timer = setTimeout(resolve, ms);
+        timer.unref();
+      }),
+    ]);
+  } catch {
+    // Over quota or the store is down: the stdout audit line still records the refusal.
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
 /** In-memory sink for tests and development. */
 export class MemoryAuditLog implements AuditSink {
   public readonly records: AuditRecord[] = [];
@@ -376,6 +404,10 @@ export async function prepareDispatch(
       ...(errorCode === undefined ? {} : { errorCode }),
       durationMs: now() - started,
     };
+    // Logs card: a call refused before admission (no permission) still belongs in the durable
+    // audit trail. Recorded best effort and bounded; it counts against the workspace quota.
+    if (!admitted && deps.admission && errorCode === "FORBIDDEN")
+      await recordDenied(deps.admission, record);
     if (admitted) {
       let timer: ReturnType<typeof setTimeout> | undefined;
       try {

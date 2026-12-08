@@ -8,6 +8,7 @@ import {
   hashApiKey,
   hostedSigningIdentity,
   cloudRunInvocationToken,
+  structuredLogger,
   type GatewayTokenOptions,
 } from "@embody/gateway";
 import type { Principal } from "@embody/core";
@@ -93,6 +94,13 @@ const app = store
       environment,
       invocationToken: cloudRunInvocationToken({
         serviceAccountEmail: required("GATEWAY_SERVICE_ACCOUNT_EMAIL"),
+      }),
+      // Request, error and audit lines for Cloud Logging, labelled by request, workspace and app.
+      log: structuredLogger({
+        component: "gateway",
+        ...(process.env["EMBODY_GCP_PROJECT"]
+          ? { project: process.env["EMBODY_GCP_PROJECT"] }
+          : {}),
       }),
     })
   : referenceGateway();

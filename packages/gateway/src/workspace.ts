@@ -186,6 +186,7 @@ export function createWorkspaceGateway(options: WorkspaceGatewayOptions) {
       queue: options.deployments.queue,
       ...(options.deployments.secrets ? { secrets: options.deployments.secrets } : {}),
       ...(options.deployments.buildLogs ? { buildLogs: options.deployments.buildLogs } : {}),
+      ...(options.deployments.logs ? { logs: options.deployments.logs } : {}),
       clock: options.clock ?? { now: () => new Date() },
       ...(options.deployments.storageTimeoutMs === undefined
         ? {}

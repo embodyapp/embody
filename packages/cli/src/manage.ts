@@ -6,6 +6,7 @@ import {
   AppListSchema,
   AppStatusSchema,
   CapabilitiesSchema,
+  AuditPageSchema,
   DeploymentLogSchema,
   DeploymentStatusSchema,
   ReleaseListSchema,
@@ -386,6 +387,7 @@ export async function runManageCommand(
     if (command === "rollback") return await rollback(argv.slice(1), context);
     if (command === "rollout") return await rollout(argv.slice(1), context);
     if (command === "logs") return await logs(argv.slice(1), context);
+    if (command === "audit") return await audit(argv.slice(1), context);
     if (
       command === "secrets" &&
       (sub === "list" || sub === "set" || sub === "rotate" || sub === "revoke")
@@ -422,7 +424,8 @@ export const USAGE = [
   "  embody secrets list <name|app_id>",
   "  embody secrets set|rotate <name|app_id> <NAME> [--rollout]   (value on stdin, never an argument)",
   "  embody secrets revoke <name|app_id> <NAME> --version <n>",
-  "  embody logs <name|app_id> [--limit <n>] [--since <iso>] [--cursor <c>]",
+  "  embody logs <name|app_id> [--request <id> | --deployment <dep_id>] [--limit <n>] [--since <iso>] [--cursor <c>]",
+  "  embody audit <name|app_id> [--actor <id>] [--outcome <o>] [--request <id>] [--limit <n>] [--since <iso>] [--cursor <c>]",
   "  embody deployments logs <dep_id> --app <name|app_id> [--attempt <n>]",
   "  embody mcp setup [--app <name>] [--write <file>]",
 ].join("\n");
@@ -1363,10 +1366,9 @@ async function secrets(
   return 0;
 }
 
-async function logs(args: readonly string[], context: ManageContext): Promise<number> {
-  const options = parse(args, ["workspace", "limit", "since", "cursor"], []);
-  if (options.positionals.length !== 1) throw new Failure(EXIT.usage, USAGE);
-  const limit = options.values["limit"];
+/** `--limit`, `--since` and `--cursor` shared by `logs` and `audit`. */
+function pageOptions(values: Record<string, string | undefined>, command: string) {
+  const limit = values["limit"];
   if (
     limit !== undefined &&
     (!/^\d{1,3}$/.test(limit) ||
@@ -1374,18 +1376,43 @@ async function logs(args: readonly string[], context: ManageContext): Promise<nu
       Number(limit) > MANAGEMENT_LIMITS.maxLogEntries)
   )
     throw new Failure(EXIT.usage, `--limit must be 1–${MANAGEMENT_LIMITS.maxLogEntries}`);
-  const since = options.values["since"];
+  const since = values["since"];
   if (since !== undefined && !Number.isFinite(Date.parse(since)))
     throw new Failure(EXIT.usage, "--since must be an ISO date/time");
-  const cursor = options.values["cursor"];
+  const cursor = values["cursor"];
   if (cursor !== undefined && !/^[A-Za-z0-9_-]{1,200}$/.test(cursor))
-    throw new Failure(EXIT.usage, "--cursor must be a value printed by a previous `embody logs`");
-  const client = api(context, options.values["workspace"]);
-  const app = await resolveApp(client, options.positionals[0]);
-  const query = new URLSearchParams({
+    throw new Failure(
+      EXIT.usage,
+      `--cursor must be a value printed by a previous \`embody ${command}\``,
+    );
+  const request = values["request"];
+  if (request !== undefined && !/^[A-Za-z0-9_.:-]{1,128}$/.test(request))
+    throw new Failure(EXIT.usage, "--request must be a request ID (as printed in an error)");
+  return {
     ...(limit ? { limit } : {}),
     ...(since ? { since: new Date(since).toISOString() } : {}),
     ...(cursor ? { cursor } : {}),
+    ...(request ? { requestId: request } : {}),
+  };
+}
+
+async function logs(args: readonly string[], context: ManageContext): Promise<number> {
+  const options = parse(
+    args,
+    ["workspace", "limit", "since", "cursor", "request", "deployment"],
+    [],
+  );
+  if (options.positionals.length !== 1) throw new Failure(EXIT.usage, USAGE);
+  const deployment = options.values["deployment"];
+  if (deployment !== undefined && !DEPLOYMENT_ID.test(deployment))
+    throw new Failure(EXIT.usage, "--deployment must be a deployment ID (dep_…)");
+  if (deployment !== undefined && options.values["request"] !== undefined)
+    throw new Failure(EXIT.usage, "Use --request or --deployment, not both");
+  const client = api(context, options.values["workspace"]);
+  const app = await resolveApp(client, options.positionals[0]);
+  const query = new URLSearchParams({
+    ...pageOptions(options.values, "logs"),
+    ...(deployment ? { deploymentId: deployment } : {}),
   }).toString();
   const reply = await client.call("GET", `apps/${app.appId}/logs${query ? `?${query}` : ""}`);
   if (reply.status !== 200)
@@ -1400,15 +1427,87 @@ async function logs(args: readonly string[], context: ManageContext): Promise<nu
     context.io.stdout.write(`${JSON.stringify(parsed.data)}\n`);
     return 0;
   }
-  for (const entry of parsed.data.entries)
-    context.io.stdout.write(
-      `${entry.time}  ${entry.kind.padEnd(10)} ${entry.id}  ${entry.target}  ${entry.outcome}${entry.errorCode ? ` ${entry.errorCode}` : ""}${entry.durationMs !== undefined ? ` ${entry.durationMs}ms` : ""}${entry.surface ? ` ${entry.surface}` : ""}\n`,
-    );
+  for (const entry of parsed.data.entries) {
+    const kind = entry.kind === "runtime" ? (entry.source ?? "runtime") : entry.kind;
+    const fields = [
+      entry.time,
+      ` ${kind.padEnd(10)}`,
+      entry.kind === "runtime" ? (entry.severity ?? "DEFAULT").padEnd(7) : entry.id,
+      entry.kind === "runtime" && entry.requestId ? `req=${entry.requestId}` : undefined,
+      entry.target,
+      entry.status !== undefined ? String(entry.status) : undefined,
+      entry.outcome,
+      entry.errorCode,
+      entry.durationMs !== undefined ? `${entry.durationMs}ms` : undefined,
+      entry.surface,
+      entry.message !== undefined ? `— ${entry.message.replaceAll(/[\r\n]+/g, " ")}` : undefined,
+    ];
+    context.io.stdout.write(`${fields.filter((field) => field !== undefined).join("  ")}\n`);
+  }
   if (!parsed.data.entries.length)
     context.io.stdout.write("No log entries in the retained window.\n");
+  if (parsed.data.runtime === "unavailable")
+    context.io.stderr.write(
+      "Runtime logs could not be read in time; showing platform records only. Try again.\n",
+    );
+  if (parsed.data.consoleUrl)
+    context.io.stderr.write(`Open in Cloud Logging: ${parsed.data.consoleUrl}\n`);
   if (parsed.data.nextCursor)
     context.io.stderr.write(
       `Older entries: embody logs ${app.name ?? app.appId} --cursor ${parsed.data.nextCursor}\n`,
+    );
+  return 0;
+}
+
+async function audit(args: readonly string[], context: ManageContext): Promise<number> {
+  const options = parse(
+    args,
+    ["workspace", "limit", "since", "cursor", "request", "actor", "outcome"],
+    [],
+  );
+  if (options.positionals.length !== 1) throw new Failure(EXIT.usage, USAGE);
+  const actor = options.values["actor"];
+  if (actor !== undefined && (actor.length < 1 || actor.length > 200))
+    throw new Failure(EXIT.usage, "--actor must be an actor ID");
+  const outcome = options.values["outcome"];
+  if (outcome !== undefined && !/^[a-z:_-]{1,40}$/.test(outcome))
+    throw new Failure(
+      EXIT.usage,
+      "--outcome must be an outcome such as success, failure, denied or unknown",
+    );
+  const client = api(context, options.values["workspace"]);
+  const app = await resolveApp(client, options.positionals[0]);
+  const query = new URLSearchParams({
+    ...pageOptions(options.values, "audit"),
+    ...(actor ? { actor } : {}),
+    ...(outcome ? { outcome } : {}),
+  }).toString();
+  const reply = await client.call("GET", `apps/${app.appId}/audit${query ? `?${query}` : ""}`);
+  if (reply.status !== 200)
+    throw rejection(reply, {
+      permission: "audit:read",
+      app: label(app),
+      workspace: client.target.workspaceId,
+    });
+  const parsed = AuditPageSchema.safeParse(reply.json);
+  if (!parsed.success) throw new Failure(EXIT.remote, "Unexpected audit reply.");
+  if (context.output === "json") {
+    context.io.stdout.write(`${JSON.stringify(parsed.data)}\n`);
+    return 0;
+  }
+  for (const entry of parsed.data.entries) {
+    const who = entry.subjectId
+      ? `${entry.actorId ?? "-"} for ${entry.subjectId}${entry.client ? ` via ${entry.client}` : ""}`
+      : (entry.actorId ?? "-");
+    context.io.stdout.write(
+      `${[entry.time, entry.requestId, who, entry.target, entry.outcome, entry.errorCode, `${entry.durationMs}ms`, entry.surface].filter((field) => field !== undefined).join("  ")}\n`,
+    );
+  }
+  if (!parsed.data.entries.length)
+    context.io.stdout.write("No audit records in the retained window.\n");
+  if (parsed.data.nextCursor)
+    context.io.stderr.write(
+      `Older records: embody audit ${app.name ?? app.appId} --cursor ${parsed.data.nextCursor}\n`,
     );
   return 0;
 }

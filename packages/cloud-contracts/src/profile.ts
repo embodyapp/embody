@@ -23,6 +23,8 @@ export const HOSTED_PROFILE = Object.freeze({
   deploymentRetentionDays: 90,
   inactiveReleaseRetentionDays: 30,
   logRetentionDays: 14,
+  /** Audit records (who did what, when, with what outcome) are kept longer than logs. */
+  auditRetentionDays: 90,
 });
 
 const id = (prefix: string) => z.string().regex(new RegExp(`^${prefix}_[a-z0-9]{8,64}$`));

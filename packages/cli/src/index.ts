@@ -284,6 +284,7 @@ export async function runCli(argv: readonly string[], options: CliOptions = {}):
     args[0] === "rollback" ||
     args[0] === "rollout" ||
     args[0] === "logs" ||
+    args[0] === "audit" ||
     args[0] === "secrets" ||
     (args[0] === "apps" &&
       ["status", "releases", "disable", "enable", "delete", "deletion"].includes(args[1] ?? "")) ||
