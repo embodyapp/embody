@@ -39,7 +39,7 @@ export interface McpCatalogEntry {
 }
 export type McpExecutionEvent =
   | { readonly type: "progress"; readonly update: ProgressUpdate }
-  | { readonly type: "result"; readonly value: unknown }
+  | { readonly type: "result"; readonly value: unknown; readonly requestId?: string }
   | ({ readonly type: "error" } & McpErrorDetails);
 
 /** Public, already-sanitized error information relayed to MCP clients. */
@@ -150,8 +150,16 @@ export function mcpErrorResult(error: McpErrorDetails): CallToolResult {
     ...(Object.keys(meta).length === 0 ? {} : { _meta: meta }),
   };
 }
-export function mcpResult(value: unknown): CallToolResult {
-  return { content: [{ type: "text", text: JSON.stringify(value) }] };
+export function mcpResult(value: unknown, requestId?: string): CallToolResult {
+  return {
+    ...(requestId === undefined ? {} : { _meta: { "embody/requestId": requestId } }),
+    content: [{ type: "text", text: JSON.stringify(value) }],
+    // MCP structured content must be an object. Keep text for older/plain clients and
+    // preserve primitive/array results without inventing an incompatible wrapper.
+    ...(value !== null && typeof value === "object" && !Array.isArray(value)
+      ? { structuredContent: value as Record<string, unknown> }
+      : {}),
+  };
 }
 function structured(value: unknown): value is Record<string, unknown> {
   return (
@@ -163,6 +171,8 @@ function structured(value: unknown): value is Record<string, unknown> {
 }
 
 export interface McpHttpOptions<TContext> {
+  /** Stateless requests need no replica-local session; recommended behind load balancers. */
+  readonly sessionMode?: "stateful" | "stateless";
   /** Audit a rejected call without exposing entries omitted from the caller's catalog. */
   readonly rejectTool?: (context: TContext, name: string, scopedAppId?: string) => McpErrorDetails;
   /** Trusted static provider; resources are checked against the pinned manifest integrity. */
@@ -196,14 +206,38 @@ interface Session<TContext> {
   readonly catalog: readonly McpCatalogEntry[];
 }
 
-/** Stateful official-SDK Streamable HTTP adapter with identity and endpoint pinning. */
+/** Official-SDK Streamable HTTP adapter; stateful sessions pin identity and endpoint. */
 export class McpHttpHandler<TContext> {
   private readonly sessions = new Map<string, Session<TContext>>();
+  private readonly activeStateless = new Map<
+    Server,
+    {
+      response: ServerResponse;
+      close: () => Promise<void>;
+    }
+  >();
+  private closing: Promise<void> | undefined;
   public constructor(private readonly options: McpHttpOptions<TContext>) {}
 
   public async handle(input: McpHttpRequest<TContext>): Promise<void> {
+    if (this.closing) {
+      if (!input.response.destroyed)
+        this.jsonError(input.response, 503, -32_000, "MCP handler is shutting down");
+      return;
+    }
     const header = input.request.headers["mcp-session-id"];
     const sessionId = typeof header === "string" ? header : undefined;
+    const stateless = this.options.sessionMode === "stateless";
+    if (stateless && (input.response.destroyed || input.request.socket.destroyed)) return;
+    if (stateless && input.request.method !== "POST") {
+      input.response.writeHead(405, { allow: "POST" });
+      input.response.end();
+      return;
+    }
+    if (stateless && sessionId !== undefined) {
+      this.jsonError(input.response, 400, -32_000, "Stateless MCP does not accept session IDs");
+      return;
+    }
     if (sessionId !== undefined) {
       const session = this.sessions.get(sessionId);
       if (
@@ -219,16 +253,18 @@ export class McpHttpHandler<TContext> {
       return;
     }
     const message = input.body as { method?: unknown } | undefined;
-    if (input.request.method !== "POST" || message?.method !== "initialize") {
+    if (!stateless && (input.request.method !== "POST" || message?.method !== "initialize")) {
       this.jsonError(input.response, 400, -32_000, "MCP session ID is required");
       return;
     }
-    const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: randomUUID });
+    const transport = new StreamableHTTPServerTransport(
+      stateless ? {} : { sessionIdGenerator: randomUUID },
+    );
     const server = new Server(
       { name: "embody", version: "0.0.0" },
       {
         capabilities: {
-          tools: { listChanged: true },
+          tools: { listChanged: !stateless },
           ...(this.options.readResource === undefined ? {} : { resources: {} }),
         },
       },
@@ -387,11 +423,24 @@ export class McpHttpHandler<TContext> {
                 },
               });
           } else if (event.type === "result") {
-            const result = mcpResult(event.value);
-            terminal =
-              supportsApps() && entry.view !== undefined && pinned(entry) && structured(event.value)
-                ? { ...result, structuredContent: event.value }
-                : result;
+            const result = mcpResult(event.value, event.requestId);
+            if (stateless) {
+              // Stateless (hosted) contract: object results carry structuredContent. Apps
+              // capability cannot be negotiated without a session, so views never apply.
+              terminal = result;
+            } else {
+              // Stateful contract: structuredContent only for an Apps host with the pinned view,
+              // so ordinary clients see an unchanged text result (GenUI).
+              const plain: CallToolResult = { ...result };
+              delete plain.structuredContent;
+              terminal =
+                supportsApps() &&
+                entry.view !== undefined &&
+                pinned(entry) &&
+                structured(event.value)
+                  ? { ...plain, structuredContent: event.value }
+                  : plain;
+            }
           } else {
             terminal = mcpErrorResult(event);
           }
@@ -405,15 +454,54 @@ export class McpHttpHandler<TContext> {
     transport.onclose = () => {
       if (transport.sessionId) this.sessions.delete(transport.sessionId);
     };
-    // SDK 1.x transport declarations are not exactOptionalPropertyTypes-compatible.
-    await server.connect(transport as unknown as Transport);
-    await transport.handleRequest(input.request, input.response, input.body);
+    let closed: Promise<void> | undefined;
+    const closeServer = () => (closed ??= server.close());
+    if (stateless) {
+      this.activeStateless.set(server, { response: input.response, close: closeServer });
+      input.response.once("close", () => {
+        this.activeStateless.delete(server);
+        void closeServer();
+      });
+    }
+    try {
+      // Attach disconnect cleanup before any await; recheck after connection before dispatch.
+      // SDK 1.x transport declarations are not exactOptionalPropertyTypes-compatible.
+      await server.connect(transport as unknown as Transport);
+      if (
+        stateless &&
+        (this.closing || input.response.destroyed || input.request.socket.destroyed)
+      ) {
+        this.activeStateless.delete(server);
+        input.response.destroy();
+        await closeServer();
+        return;
+      }
+      await transport.handleRequest(input.request, input.response, input.body);
+    } catch (error) {
+      if (stateless) {
+        this.activeStateless.delete(server);
+        await closeServer();
+      }
+      throw error;
+    }
     if (transport.sessionId) this.sessions.set(transport.sessionId, session);
   }
 
-  public async close(): Promise<void> {
+  public close(): Promise<void> {
+    return (this.closing ??= this.dispose());
+  }
+  private async dispose(): Promise<void> {
     await Promise.all([...this.sessions.values()].map((session) => session.server.close()));
     this.sessions.clear();
+    await Promise.all(
+      [...this.activeStateless.values()].map(({ response, close }) => {
+        // SDK close aborts handlers but does not necessarily terminate the HTTP response.
+        // End request-owned streams too so clients do not wait until their own deadline.
+        response.destroy();
+        return close();
+      }),
+    );
+    this.activeStateless.clear();
   }
   private jsonError(response: ServerResponse, status: number, code: number, message: string): void {
     response.writeHead(status, { "content-type": "application/json" });

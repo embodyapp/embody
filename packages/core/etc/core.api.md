@@ -194,6 +194,15 @@ export const appMetadataSchema: z.ZodObject<{
     instructions: z.ZodOptional<z.ZodString>;
 }, z.core.$strict>;
 
+// @public
+export function assertDurablePlugins(plugins: readonly EmbodyPlugin[]): void;
+
+// @public
+export function assertHostedWorkflowLimits(plugins: readonly EmbodyPlugin[]): void;
+
+// @public
+export function assertRequestOnlyPlugins(plugins: readonly EmbodyPlugin[]): void;
+
 // @public (undocumented)
 export function assertUniqueMappedTargets(targets: readonly string[]): void;
 
@@ -326,6 +335,9 @@ export interface DomainEvent<TPayload = unknown> {
 export class DuplicateRegistrationError extends EmbodyError {
     constructor(message?: string);
 }
+
+// @public
+export const DURABLE_WORKFLOW_MAX_STEPS = 50;
 
 // @public (undocumented)
 export class EmbodyError extends Error {
@@ -690,6 +702,12 @@ export class HookVetoError extends EmbodyError {
     constructor(message?: string);
 }
 
+// @public
+export const HOSTED_WORKFLOW_LIMITS: Readonly<{
+    stepTimeoutMs: 30000;
+    maxDelayMs: number;
+}>;
+
 // @public (undocumented)
 export class InternalError extends EmbodyError {
     constructor(message?: string, options?: ErrorOptions);
@@ -709,12 +727,18 @@ export class Kernel {
     // (undocumented)
     boot(): Promise<void>;
     execute(target: string, input: unknown, options: ExecutionOptions | Principal): Promise<unknown>;
-    executeWorkflowStep(step: WorkflowStepRecord, snapshot: WorkflowSnapshot, tx: EntityTransaction): Promise<unknown>;
+    executeWorkflowStep(step: WorkflowStepRecord, snapshot: WorkflowSnapshot, tx: EntityTransaction, options?: {
+        readonly signal?: AbortSignal;
+        readonly deadlineMs?: number;
+    }): Promise<unknown>;
     handleEvent(event: DomainEvent, tx: EntityTransaction): Promise<void>;
     // (undocumented)
     get manifest(): AppManifest;
     // (undocumented)
     get plugins(): readonly EmbodyPlugin[];
+    // (undocumented)
+    get profile(): KernelProfile;
+    retainsGeneratedEvent(eventName: string): boolean;
     // (undocumented)
     runHooks(key: string, payload: unknown, context: KernelContext, now?: () => number): Promise<readonly HookTrace[]>;
     // (undocumented)
@@ -776,9 +800,13 @@ export interface KernelOptions {
     readonly plugins: readonly EmbodyPlugin[];
     // (undocumented)
     readonly principal?: Principal;
+    readonly profile?: KernelProfile;
     // (undocumented)
     readonly storage: KernelStorage;
 }
+
+// @public (undocumented)
+export type KernelProfile = "reference" | "request-only" | "durable";
 
 // @public (undocumented)
 export interface KernelServices {

@@ -27,7 +27,7 @@
   "scripts": {
     "build": "tsc -p tsconfig.build.json",
     "clean": "rm -rf dist tsconfig.tsbuildinfo",
-    "test": "vitest run --exclude test/postgres-store.test.ts",
+    "test": "vitest run --exclude test/postgres-store.test.ts --exclude test/deployment.postgres.test.ts --exclude test/release.postgres.test.ts",
     "test:postgres": "node ../../scripts/platform-prerequisites.mjs && vitest run test/postgres-store.test.ts",
     "typecheck": "tsc -p tsconfig.json --noEmit"
   },
@@ -37,13 +37,14 @@
     "@embody/genui": "workspace:*",
     "@embody/host": "workspace:*",
     "@embody/mcp": "workspace:*",
+    "@embody/auth": "workspace:*",
     "@types/pg": "^8.23.1",
     "fastify": "^5.12.7",
     "jose": "^6.2.12",
     "pg": "^8.23.0"
   },
   "devDependencies": {
-    "@embody/auth": "workspace:*",
+    "@embody/storage": "workspace:*",
     "@modelcontextprotocol/ext-apps": "1.7.5",
     "@modelcontextprotocol/sdk": "1.32.1",
     "@types/node": "^22.20.1",

@@ -224,6 +224,19 @@ export interface WorkflowStep {
 export interface WorkflowSnapshot extends WorkflowInstance {
   readonly steps: readonly WorkflowStep[];
 }
+/** Identity of a claimed step; the fencing token for later processing. */
+export interface WorkflowStepClaim {
+  readonly id: string;
+  readonly orgId: string;
+  readonly attempt: number;
+  readonly workerId: string;
+}
+/** A workflow definition version that still has running or retryable instances. */
+export interface ActiveWorkflowVersion {
+  readonly definition: string;
+  readonly definitionVersion: string;
+  readonly instances: number;
+}
 export interface WorkflowRepository {
   start(input: {
     readonly id: string;
@@ -246,7 +259,19 @@ export interface WorkflowRepository {
   get(id: string): Promise<WorkflowSnapshot | null>;
   cancel(id: string, now: string): Promise<WorkflowSnapshot | null>;
   retry(id: string, now: string): Promise<WorkflowSnapshot | null>;
+  /** Claims due steps visible to the current tenant only. */
   claimBatch(options: ClaimOutboxOptions): Promise<readonly WorkflowStep[]>;
+  /**
+   * Claims due steps across tenants for the trusted workflow worker. Returns claim identity only;
+   * process each claim in its own tenant transaction via {@link WorkflowRepository.lockClaim}.
+   */
+  claimDue(options: ClaimOutboxOptions): Promise<readonly WorkflowStepClaim[]>;
+  /** Locks a claimed step for processing; null when the claim was lost to another worker. */
+  lockClaim(claim: WorkflowStepClaim): Promise<WorkflowStep | null>;
+  /** Releases a claimed step, without running it, because its instance was cancelled. */
+  releaseCancelled(input: { readonly id: string; readonly now: string }): Promise<void>;
+  /** Definition versions with running or retryable instances, across tenants. */
+  activeVersions(): Promise<readonly ActiveWorkflowVersion[]>;
   completeStep(input: {
     readonly id: string;
     readonly output: unknown;
@@ -270,8 +295,44 @@ export interface TransactionRepositories {
   readonly workflows: WorkflowRepository;
 }
 
+/** Queue-woken durable runtime support (M20). PostgreSQL only. */
+export interface DurableRepository {
+  /** This transaction's ID, assigned now if it has none. Wake tasks carry it. */
+  transactionId(): Promise<string>;
+  /** One outbox event of the current tenant. */
+  event(id: string): Promise<OutboxEvent | null>;
+  /** One workflow step of the current tenant, with its instance's cancellation flag. */
+  step(
+    id: string,
+  ): Promise<{ readonly step: WorkflowStep; readonly cancelRequested: boolean } | null>;
+  /**
+   * Whether the current tenant has claimable work due before `before`, or claimed work whose
+   * claim is older than `expired` (a lost lease). A compensation waiting for a later step and
+   * steps of a cancelled instance are not counted.
+   */
+  overdue(options: { readonly before: string; readonly expired: string }): Promise<boolean>;
+  /**
+   * Deletes up to `limit` completed outbox, delivery and inbox records completed before
+   * `before`. Dead letters are kept. Returns how many were deleted and, when completed records
+   * remain, the oldest remaining completion time.
+   */
+  purge(options: {
+    readonly before: string;
+    readonly limit: number;
+  }): Promise<{ readonly deleted: number; readonly oldest?: string }>;
+}
+
+/** Outcome of a transaction, by ID. `null` when the ID is unknown or too old to tell. */
+export type TransactionStatus = "committed" | "aborted" | "in progress" | null;
+
 export interface StorageTransaction extends TransactionRepositories {
   readonly orgId: string;
+  /**
+   * Runs `callback` under a savepoint: its writes roll back if it throws, while the transaction
+   * continues. Workflow workers use it so a failed or timed-out step leaves no writes behind.
+   */
+  savepoint?<T>(callback: () => Promise<T>): Promise<T>;
+  readonly durable?: DurableRepository;
 }
 
 export interface StorageConnection {
@@ -279,6 +340,8 @@ export interface StorageConnection {
   /** Applies all missing numbered infrastructure migrations. Safe to call repeatedly. */
   ensureSchema(): Promise<void>;
   transaction<T>(orgId: string, callback: (tx: StorageTransaction) => Promise<T>): Promise<T>;
+  /** Whether a transaction committed, rolled back or is still open. PostgreSQL only. */
+  transactionStatus?(transactionId: string): Promise<TransactionStatus>;
   close(): Promise<void>;
 }
 
@@ -339,8 +402,39 @@ export interface GatewayDeliveryInput {
 export interface SchemaMigration {
   readonly version: number;
   readonly description: string;
+  /**
+   * M13 deployment policy. `expand` adds structure or backfills without changing what code
+   * built for an older schema reads or writes, so a release serving the previous schema keeps
+   * working after it is applied (hosted boot accepts a newer applied schema, see
+   * `hostedSchemaCompatible`). `contract` removes or rewrites data an older release depends on:
+   * the deployment migration runner refuses it before executing anything.
+   */
+  readonly compatibility: "expand" | "contract";
+  /**
+   * Oldest schema version whose code can still read the data after this migration. Only set by
+   * an operator-run platform upgrade; a rollback to a release built for an older schema is then
+   * refused (M13.d). Absent means every earlier reader stays compatible.
+   */
+  readonly readerFloor?: number;
   readonly sqlite: string;
   readonly postgres: string;
+}
+
+/**
+ * Hosted boot check (M08, relaxed by M13): every migration the code was built for is applied,
+ * in order. Later versions may also be applied, by a newer release's deployment; they are
+ * expand-only by policy, so this code still reads and writes correctly. A missing or reordered
+ * version fails, so code never boots against a schema older than it needs.
+ */
+export function hostedSchemaCompatible(
+  applied: readonly number[],
+  expected: readonly number[],
+): boolean {
+  return (
+    applied.length >= expected.length &&
+    expected.every((version, index) => applied[index] === version) &&
+    applied.every((version, index) => index === 0 || version > applied[index - 1]!)
+  );
 }
 
 /**
@@ -351,6 +445,7 @@ export const STORAGE_MIGRATIONS: readonly SchemaMigration[] = [
   {
     version: 1,
     description: "initial storage and delivery tables",
+    compatibility: "expand",
     sqlite: `
       CREATE TABLE embody_entities (id TEXT PRIMARY KEY, org_id TEXT NOT NULL, entity_type TEXT NOT NULL,
         data TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
@@ -410,6 +505,7 @@ export const STORAGE_MIGRATIONS: readonly SchemaMigration[] = [
   {
     version: 2,
     description: "durable direct event destinations",
+    compatibility: "expand",
     sqlite: `
       CREATE TABLE embody_event_deliveries (id TEXT PRIMARY KEY, event_id TEXT NOT NULL,
         org_id TEXT NOT NULL, destination_app_id TEXT NOT NULL, destination_endpoint TEXT NOT NULL,
@@ -435,6 +531,7 @@ export const STORAGE_MIGRATIONS: readonly SchemaMigration[] = [
   {
     version: 3,
     description: "event envelope metadata",
+    compatibility: "expand",
     sqlite: `
       ALTER TABLE embody_outbox ADD COLUMN correlation_id TEXT;
       ALTER TABLE embody_outbox ADD COLUMN causation_id TEXT;
@@ -451,6 +548,7 @@ export const STORAGE_MIGRATIONS: readonly SchemaMigration[] = [
   {
     version: 4,
     description: "durable workflow instances and steps",
+    compatibility: "expand",
     sqlite: `
       CREATE TABLE embody_workflow_instances (id TEXT PRIMARY KEY, org_id TEXT NOT NULL, definition TEXT NOT NULL,
         definition_version TEXT NOT NULL, idempotency_key TEXT NOT NULL, input_hash TEXT NOT NULL, input TEXT NOT NULL,
@@ -482,6 +580,110 @@ export const STORAGE_MIGRATIONS: readonly SchemaMigration[] = [
       CREATE POLICY embody_workflow_steps_tenant_isolation ON embody_workflow_steps USING (org_id = current_setting('app.current_org', true)) WITH CHECK (org_id = current_setting('app.current_org', true));
     `.trim(),
   },
+  {
+    version: 5,
+    description: "Runtime-role workflow claims and active version listing without RLS bypass",
+    compatibility: "expand",
+    sqlite: "SELECT 1;",
+    postgres: `
+      CREATE FUNCTION embody_claim_workflow_steps(p_now TIMESTAMPTZ, p_expired TIMESTAMPTZ, p_limit INTEGER, p_worker TEXT)
+      RETURNS TABLE (step_id UUID, step_org_id TEXT, step_attempt INTEGER)
+      LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+      DECLARE orphan RECORD;
+      BEGIN
+        IF p_limit IS NULL OR p_limit < 1 OR p_limit > 100 THEN RAISE EXCEPTION 'Invalid claim limit'; END IF;
+        IF p_worker IS NULL OR length(p_worker) = 0 OR length(p_worker) > 200 THEN RAISE EXCEPTION 'Invalid worker'; END IF;
+        -- Worker clocks may differ slightly from the database, never by more than ten minutes.
+        IF p_now IS NULL OR p_expired IS NULL OR p_expired > p_now
+          OR p_now > now() + interval '10 minutes' OR p_now < now() - interval '10 minutes'
+        THEN RAISE EXCEPTION 'Invalid claim time'; END IF;
+        -- A step whose worker died after its instance was cancelled must still settle. Instance
+        -- first, then step, as every other write path; SKIP LOCKED so a step a live worker is
+        -- still processing never blocks this claim.
+        FOR orphan IN
+          SELECT s.id AS step_id, s.instance_id FROM public.embody_workflow_steps s
+          JOIN public.embody_workflow_instances i ON i.id = s.instance_id
+          WHERE i.cancel_requested AND s.status = 'running' AND s.claimed_at <= p_expired
+          ORDER BY s.instance_id, s.id LIMIT 100
+        LOOP
+          PERFORM 1 FROM public.embody_workflow_instances i WHERE i.id = orphan.instance_id FOR UPDATE SKIP LOCKED;
+          CONTINUE WHEN NOT FOUND;
+          UPDATE public.embody_workflow_steps s
+            SET status = CASE WHEN s.compensatable THEN 'compensating' ELSE 'cancelled' END,
+                scheduled_at = p_now, claimed_at = NULL, claimed_by = NULL
+            WHERE s.id = (SELECT x.id FROM public.embody_workflow_steps x
+              WHERE x.id = orphan.step_id AND x.status = 'running' AND x.claimed_at <= p_expired
+              FOR UPDATE SKIP LOCKED);
+          CONTINUE WHEN NOT FOUND;
+          UPDATE public.embody_workflow_instances i SET status = CASE
+              WHEN EXISTS (SELECT 1 FROM public.embody_workflow_steps x WHERE x.instance_id = i.id AND x.status = 'compensating') THEN 'compensating'
+              WHEN EXISTS (SELECT 1 FROM public.embody_workflow_steps x WHERE x.instance_id = i.id AND x.status = 'running') THEN i.status
+              WHEN EXISTS (SELECT 1 FROM public.embody_workflow_steps x WHERE x.instance_id = i.id AND x.status = 'compensated') THEN 'compensated'
+              ELSE 'cancelled' END,
+            updated_at = p_now, optimistic_version = i.optimistic_version + 1
+          WHERE i.id = orphan.instance_id AND i.status <> 'failed';
+        END LOOP;
+        -- Claims lock step rows only, with SKIP LOCKED, so a claim never waits on another writer.
+        RETURN QUERY
+        WITH candidates AS (
+          SELECT s.id FROM public.embody_workflow_steps s
+          JOIN public.embody_workflow_instances i ON i.id = s.instance_id
+          WHERE (i.cancel_requested = FALSE
+              AND ((s.status IN ('pending','waiting','blocked') AND s.scheduled_at <= p_now) OR (s.status = 'running' AND s.claimed_at <= p_expired))
+              AND NOT EXISTS (SELECT 1 FROM pg_catalog.jsonb_array_elements_text(s.dependencies) AS d(value)
+                LEFT JOIN public.embody_workflow_steps p ON p.instance_id = s.instance_id AND p.name = d.value
+                WHERE p.status IS NULL OR p.status != 'completed'))
+            OR (s.status = 'compensating' AND s.scheduled_at <= p_now
+              AND (s.claimed_at IS NULL OR s.claimed_at <= p_expired)
+              AND NOT EXISTS (SELECT 1 FROM public.embody_workflow_steps later
+                WHERE later.instance_id = s.instance_id AND later.position > s.position
+                  AND later.status IN ('compensating','running')))
+          ORDER BY s.scheduled_at, s.id LIMIT p_limit FOR UPDATE OF s SKIP LOCKED),
+        claimed AS (
+          UPDATE public.embody_workflow_steps s
+          SET status = CASE WHEN s.status = 'compensating' THEN 'compensating' ELSE 'running' END,
+              claimed_at = p_now, claimed_by = p_worker, attempt = s.attempt + 1
+          FROM candidates WHERE s.id = candidates.id
+          RETURNING s.id, s.org_id, s.attempt)
+        SELECT claimed.id, claimed.org_id, claimed.attempt FROM claimed;
+      END $$;
+      REVOKE ALL ON FUNCTION embody_claim_workflow_steps(TIMESTAMPTZ, TIMESTAMPTZ, INTEGER, TEXT) FROM PUBLIC;
+      CREATE FUNCTION embody_active_workflow_versions()
+      RETURNS TABLE (workflow_definition TEXT, workflow_version TEXT, running_instances BIGINT)
+      LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+        SELECT definition, definition_version, count(*) FROM public.embody_workflow_instances
+        WHERE status NOT IN ('completed','cancelled','compensated')
+        GROUP BY definition, definition_version ORDER BY definition, definition_version
+      $$;
+      REVOKE ALL ON FUNCTION embody_active_workflow_versions() FROM PUBLIC;
+    `.trim(),
+  },
+  {
+    version: 6,
+    description: "Outbox completion time for 30-day retention cleanup",
+    compatibility: "expand",
+    sqlite: `
+      ALTER TABLE embody_outbox ADD COLUMN completed_at TEXT;
+      UPDATE embody_outbox SET completed_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE status = 'completed';
+    `.trim(),
+    postgres: `
+      ALTER TABLE embody_outbox ADD COLUMN completed_at TIMESTAMPTZ;
+      -- Records completed before this migration are kept for 30 days from now.
+      UPDATE embody_outbox SET completed_at = now() WHERE status = 'completed';
+      CREATE INDEX idx_outbox_retention ON embody_outbox (completed_at) WHERE status = 'completed';
+      CREATE INDEX idx_event_deliveries_retention ON embody_event_deliveries (completed_at) WHERE status = 'completed';
+      CREATE INDEX idx_inbox_retention ON embody_inbox (updated_at) WHERE status = 'completed';
+    `.trim(),
+  },
+];
+
+/**
+ * Functions the runtime role must be granted EXECUTE on, in addition to table DML. They are
+ * SECURITY DEFINER, so they run as the migration owner and expose only the narrow operation.
+ */
+export const STORAGE_RUNTIME_FUNCTIONS: readonly string[] = [
+  "embody_claim_workflow_steps(timestamptz, timestamptz, integer, text)",
+  "embody_active_workflow_versions()",
 ];
 
 export function normalizeTimestamp(value: Date | string): string {
