@@ -17,8 +17,12 @@ export const MANAGEMENT_LIMITS = Object.freeze({
   /** Log entries per page and pages' byte bound. */
   maxLogEntries: 200,
   defaultLogEntries: 50,
-  /** Oldest log entry a query may ask for (audit retention: HOSTED_PROFILE.logRetentionDays). */
+  /** Oldest log entry a query may ask for (HOSTED_PROFILE.logRetentionDays). */
   maxLogAgeDays: 14,
+  /** Oldest audit record a query may ask for (HOSTED_PROFILE.auditRetentionDays). */
+  maxAuditAgeDays: 90,
+  /** Bytes of a runtime entry's redacted message. */
+  maxLogMessageBytes: 500,
   /** Build log bytes returned for one deployment attempt. */
   maxBuildLogBytes: 65_536,
   /** A deleted app's database is kept this long for operator export/recovery (MD10 pending). */
@@ -94,27 +98,81 @@ export type SecretWrite = z.infer<typeof SecretWriteSchema>;
 export type SecretStatus = z.infer<typeof SecretStatusSchema>;
 export type SecretList = z.infer<typeof SecretListSchema>;
 
-/** One redacted, workspace-scoped entry: platform records only, never payloads or provider text. */
+/**
+ * One redacted, workspace-scoped entry. `request` and `deployment` entries are the platform's own
+ * records (identifiers, outcomes and codes only). `runtime` entries come from the gateway's and
+ * the app's structured logs in the provider (`LogProvider`): their `message` is redacted and
+ * clipped to `maxLogMessageBytes`, and app entries are taken only from the app's own services.
+ */
 export const LogEntrySchema = z.strictObject({
   time: timestamp,
-  kind: z.enum(["request", "deployment"]),
-  /** Request ID (requests) or deployment ID (deployments). */
+  kind: z.enum(["request", "deployment", "runtime"]),
+  /** Request ID (requests), deployment ID (deployments) or the provider's entry ID (runtime). */
   id: z.string().regex(/^[A-Za-z0-9_.:-]{1,128}$/),
   target: z.string().max(200),
   outcome: z.string().regex(/^[a-z:_-]{1,40}$/),
   errorCode: z
     .string()
-    .regex(/^[A-Z_]{1,40}$/)
+    .regex(/^[A-Z0-9_]{1,40}$/)
     .optional(),
   durationMs: z.number().int().min(0).optional(),
   actorId: z.string().max(200).optional(),
   surface: z.enum(["http", "mcp", "platform"]).optional(),
+  /** Runtime entries: which side wrote it, its severity, the request it belongs to. */
+  source: z.enum(["gateway", "app"]).optional(),
+  severity: z
+    .enum(["DEFAULT", "DEBUG", "INFO", "NOTICE", "WARNING", "ERROR", "CRITICAL"])
+    .optional(),
+  requestId: z
+    .string()
+    .regex(/^[A-Za-z0-9_.:-]{1,128}$/)
+    .optional(),
+  status: z.number().int().min(100).max(599).optional(),
+  message: z
+    .string()
+    .max(MANAGEMENT_LIMITS.maxLogMessageBytes + 8)
+    .optional(),
 });
 export const LogPageSchema = z.strictObject({
   version,
   ...binding,
   entries: z.array(LogEntrySchema).max(MANAGEMENT_LIMITS.maxLogEntries),
   /** Opaque: pass back as `cursor` for older entries. Absent when nothing older is retained. */
+  nextCursor: z
+    .string()
+    .regex(/^[A-Za-z0-9_-]{1,200}$/)
+    .optional(),
+  /**
+   * Whether runtime (gateway and app) entries are part of this page: `unavailable` means the
+   * provider could not be read in time and only platform records are shown.
+   */
+  runtime: z.enum(["included", "unavailable", "not-configured"]).optional(),
+  /** Operator deployments only: the same query in the provider's console (Cloud Logging). */
+  consoleUrl: z.url().max(4096).optional(),
+});
+
+/** One audit record: who (and for whom), which action, when and with what outcome. */
+export const AuditEntrySchema = z.strictObject({
+  time: timestamp,
+  requestId: z.string().regex(/^[A-Za-z0-9_.:-]{1,128}$/),
+  target: z.string().max(200),
+  /** `success`, `failure`, `denied`, `cancelled` or `unknown` (the outcome was never confirmed). */
+  outcome: z.string().regex(/^[a-z:_-]{1,40}$/),
+  errorCode: z
+    .string()
+    .regex(/^[A-Z0-9_]{1,40}$/)
+    .optional(),
+  durationMs: z.number().int().min(0),
+  actorId: z.string().max(200).optional(),
+  /** The person an agent acted for, and the agent's client, when the call was delegated. */
+  subjectId: z.string().max(200).optional(),
+  client: z.string().max(200).optional(),
+  surface: z.enum(["http", "mcp"]).optional(),
+});
+export const AuditPageSchema = z.strictObject({
+  version,
+  ...binding,
+  entries: z.array(AuditEntrySchema).max(MANAGEMENT_LIMITS.maxLogEntries),
   nextCursor: z
     .string()
     .regex(/^[A-Za-z0-9_-]{1,200}$/)
@@ -131,6 +189,8 @@ export const DeploymentLogSchema = z.strictObject({
 });
 export type LogEntry = z.infer<typeof LogEntrySchema>;
 export type LogPage = z.infer<typeof LogPageSchema>;
+export type AuditEntry = z.infer<typeof AuditEntrySchema>;
+export type AuditPage = z.infer<typeof AuditPageSchema>;
 export type DeploymentLog = z.infer<typeof DeploymentLogSchema>;
 
 /** Returned by delete and kept as the minimal audit of a deleted app. */

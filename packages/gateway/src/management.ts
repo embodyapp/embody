@@ -3,6 +3,7 @@ import {
   HOSTED_PROFILE,
   MANAGEMENT_LIMITS,
   type AppDeletionReceipt,
+  type AuditEntry,
   type LogEntry,
   type SecretReference,
   type SecretStatus,
@@ -433,6 +434,83 @@ export interface LogQuery {
   readonly before?: LogCursor;
   /** Oldest time returned (bounded by the log retention). */
   readonly since: string;
+  /** Only this request's entry (no deployment entries). */
+  readonly requestId?: string;
+  /** Only this deployment's entry (no request entries). */
+  readonly deploymentId?: string;
+}
+/** `LogQuery` narrowing shared by every store. */
+export function logFilter(query: LogQuery, entry: LogEntry): boolean {
+  if (query.requestId !== undefined)
+    return entry.kind === "request" && entry.id === query.requestId;
+  if (query.deploymentId !== undefined)
+    return entry.kind === "deployment" && entry.id === query.deploymentId;
+  return true;
+}
+/** One of the app's recent candidates: the provider services its runtime logs come from. */
+export interface AppService {
+  readonly deploymentId: string;
+  readonly service: string;
+}
+/** At most this many recent candidates are trusted as the app's log sources. */
+export const MAX_APP_SERVICES = 50;
+
+export interface AuditQuery {
+  readonly workspaceId: string;
+  readonly appId: string;
+  readonly aliases?: readonly string[];
+  readonly limit: number;
+  readonly before?: LogCursor;
+  readonly since: string;
+  readonly actorId?: string;
+  readonly outcome?: string;
+  readonly requestId?: string;
+}
+/** A refusal for lack of permission (or an emergency stop): shown as outcome `denied`. */
+export const deniedRecord = (record: AuditRecord): boolean =>
+  record.outcome === "failure" && record.errorCode === "FORBIDDEN";
+/** An audit record as returned to an operator; the cursor key is `(time, requestId)`. */
+export function auditEntry(record: AuditRecord, time: string): AuditEntry | null {
+  if (!SAFE_ID.test(record.requestId)) return null;
+  const text = (value: string | undefined) =>
+    value !== undefined && value.length > 0 && value.length <= 200 ? value : undefined;
+  const actorId = text(record.actorId);
+  const subjectId = text(record.subjectId);
+  const client = text(record.client);
+  return {
+    time,
+    requestId: record.requestId,
+    target: record.target && SAFE_TARGET.test(record.target) ? record.target : "-",
+    outcome: deniedRecord(record)
+      ? "denied"
+      : /^[a-z:_-]{1,40}$/.test(record.outcome)
+        ? record.outcome
+        : "unknown",
+    ...(record.errorCode && /^[A-Z0-9_]{1,40}$/.test(record.errorCode)
+      ? { errorCode: record.errorCode }
+      : {}),
+    durationMs: Math.max(0, Math.trunc(record.durationMs)),
+    ...(actorId ? { actorId } : {}),
+    ...(subjectId ? { subjectId } : {}),
+    ...(client ? { client } : {}),
+    ...(record.surface === "http" || record.surface === "mcp" ? { surface: record.surface } : {}),
+  };
+}
+export function auditFilter(query: AuditQuery, entry: AuditEntry): boolean {
+  return (
+    (query.actorId === undefined ||
+      entry.actorId === query.actorId ||
+      entry.subjectId === query.actorId) &&
+    (query.outcome === undefined || entry.outcome === query.outcome) &&
+    (query.requestId === undefined || entry.requestId === query.requestId) &&
+    olderThan({ time: entry.time, id: entry.requestId }, query.before)
+  );
+}
+export function auditSince(now: Date, requested?: string): string {
+  const floor = now.getTime() - MANAGEMENT_LIMITS.maxAuditAgeDays * DAY;
+  const asked = requested === undefined ? floor : Date.parse(requested);
+  if (!Number.isFinite(asked)) throw new DeploymentError("INVALID_INPUT");
+  return iso(Math.max(floor, asked));
 }
 /** Merges both sources newest first and pages them. */
 export function logPage(
@@ -492,6 +570,10 @@ export interface ManagementStore {
   ): Promise<void>;
   /** Bounded, newest first: audit records of the app's requests and its deployments. */
   appLogs(query: LogQuery): Promise<readonly LogEntry[]>;
+  /** The app's most recent candidates with a provider service, newest first (bounded). */
+  appServices(workspaceId: string, appId: string): Promise<readonly AppService[]>;
+  /** Bounded, newest first by `(time, requestId)`: the app's audit records. */
+  auditLog(query: AuditQuery): Promise<readonly AuditEntry[]>;
   /** Operator emergency stop (global or one workspace); never deletes anything. */
   setStop(scope: StopScope, stopped: boolean, actor: string, now: Date): Promise<void>;
   stopped(workspaceId: string): Promise<boolean>;

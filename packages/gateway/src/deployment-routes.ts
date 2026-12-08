@@ -16,7 +16,7 @@ import {
   type Permission,
 } from "@embody/cloud-contracts";
 import type { TaskQueue } from "@embody/host";
-import { DispatchRateLimitedError, type AuditRecord } from "./dispatch.js";
+import { DispatchRateLimitedError, recordDenied, type AuditRecord } from "./dispatch.js";
 import type { GatewayStore } from "./store.js";
 import {
   verifySubmissionSource,
@@ -37,6 +37,7 @@ import { currentReferences, resolveReferences, type ManagementStore } from "./ma
 import {
   registerManagementRoutes,
   type BuildLogReader,
+  type LogRouteOptions,
   type SecretRouteOptions,
 } from "./management-routes.js";
 
@@ -45,6 +46,8 @@ export interface DeploymentRouteOptions {
   readonly secrets?: SecretRouteOptions;
   /** M15 bounded, redacted build logs of one deployment attempt; absent means not served. */
   readonly buildLogs?: BuildLogReader;
+  /** Runtime logs from the provider merged into `GET …/logs`; absent means platform records only. */
+  readonly logs?: LogRouteOptions;
   /** Defaults to the workspace gateway store when it implements DeploymentStore. */
   readonly store?: DeploymentStore & ManagementStore & Pick<SourceStore, "source">;
   /** The controller queue; tasks target the deployment worker, never the gateway. */
@@ -114,6 +117,7 @@ export function registerDeploymentRoutes(
     storageTimeoutMs?: number;
     secrets?: SecretRouteOptions;
     buildLogs?: BuildLogReader;
+    logs?: LogRouteOptions;
   },
 ): void {
   const timeout = deps.storageTimeoutMs ?? 10_000;
@@ -126,6 +130,19 @@ export function registerDeploymentRoutes(
    * cancellation, disable and revocation stay available). `allowDeleted`: delete replays and the
    * deletion receipt still answer for a deleted app.
    */
+  // The gateway's own request ID (set by its first `onRequest` hook) and pending denial records,
+  // which are written before the refusal is sent.
+  const requestIds = new WeakMap<FastifyRequest, string>();
+  const denials = new WeakMap<FastifyRequest, Promise<void>>();
+  app.addHook("onRequest", (request, reply, done) => {
+    const id = reply.getHeader("x-request-id");
+    if (typeof id === "string") requestIds.set(request, id);
+    done();
+  });
+  app.addHook("onSend", async (request, _reply, payload) => {
+    await denials.get(request);
+    return payload;
+  });
   const authorize = (
     request: FastifyRequest,
     permission: Permission,
@@ -142,11 +159,36 @@ export function registerDeploymentRoutes(
     );
     // Do not reveal apps the caller holds no grant for.
     if (!grants.length || !target) throw new DeploymentError("NOT_FOUND");
+    // Logs card: refusals of a caller who holds a grant for this app are audited (the denial
+    // is awaited by the error path below, never by a successful request).
+    const deny = (code: "FORBIDDEN" | "SUSPENDED") => {
+      denials.set(
+        request,
+        recordDenied(deps.admission, {
+          requestId: requestIds.get(request) ?? String(request.id),
+          orgId: workspace,
+          appId,
+          target: permission,
+          actorId: principal.actorId,
+          ...(principal.delegation
+            ? {
+                subjectId: principal.delegation.subjectId,
+                ...(principal.delegation.client ? { client: principal.delegation.client } : {}),
+              }
+            : {}),
+          surface: "http",
+          outcome: "failure",
+          errorCode: "FORBIDDEN",
+          durationMs: 0,
+        }),
+      );
+      return new DeploymentError(code);
+    };
     if (
       !grants.some((grant) => hasPermission(grant, { workspaceId: workspace, appId }, permission))
     )
-      throw new DeploymentError("FORBIDDEN");
-    if (options.mutation && suspended) throw new DeploymentError("SUSPENDED");
+      throw deny("FORBIDDEN");
+    if (options.mutation && suspended) throw deny("SUSPENDED");
     return { workspace, appId, principal, target };
   };
   const recover = async (workspace: string) => {
@@ -473,6 +515,7 @@ export function registerDeploymentRoutes(
     wake,
     ...(deps.secrets ? { secrets: deps.secrets } : {}),
     ...(deps.buildLogs ? { buildLogs: deps.buildLogs } : {}),
+    ...(deps.logs ? { logs: deps.logs } : {}),
   });
 
   app.get(`${prefix}/deployments/:deployment`, routeOptions, async (request, reply) => {
