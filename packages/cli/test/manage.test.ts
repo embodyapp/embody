@@ -164,10 +164,10 @@ describe("M15.a foreign workspace and app-caller credentials are refused", () =>
     ])
       expect((await t.run(args, as(foreignOperator.token))).code).toBe(EXIT.auth);
     // … and in its own workspace the same app ID is a different app.
-    const own = await t.run(
-      ["apps", "status", "--workspace", foreignWs],
-      as(foreignOperator.token),
-    );
+    const own = await t.run(["apps", "status"], {
+      ...as(foreignOperator.token),
+      env: { EMBODY_GATEWAY_URL: `${t.base}/w/${foreignWs}` },
+    });
     expect(own.code).toBe(0);
     // Raw HTTP: the same refusals with fixed public errors, and nothing changed.
     const write = await api("PUT", `${APP}/secrets/API_KEY`, t.caller.token, {
