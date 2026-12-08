@@ -369,7 +369,7 @@ describe("M15.c disable/delete versus in-flight deploys, retries and queued task
             actorId: "olivia",
             now: t.clock.now(),
           },
-          async () => undefined,
+          () => Promise.resolve(),
         );
       }
     };
