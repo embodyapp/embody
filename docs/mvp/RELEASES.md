@@ -39,6 +39,10 @@ M12's transaction, extended. PostgreSQL lock order: **workspace → deployment �
 
 **Generation stays conservative** ([WORKSPACES](./WORKSPACES.md)): promotion is the only catalog write M13 adds. Release lifecycle, pins, candidate removal and the app environment are written to their own rows, never through a generation-bumping catalog write, so they cannot fail an in-flight deployment `STALE_GENERATION`. M13 does not write runtime state (`idle`/`ready`/`unavailable`) after the first promotion; M15/M17 must keep doing that outside the generation.
 
+## Version numbers
+
+The promotion transaction gives each release the app's next version number (`appVersion`: 1, 2, 3…) under the workspace lock, with a unique index as a backstop. Failed and cancelled deployments get none. A rollback is a new version whose `rollbackOf` names the release it restored. `migrate()` numbers releases promoted before versions existed, oldest first; as with the pin repair, run it again once every worker is upgraded (an older worker promotes unnumbered releases). `GET /v1/workspaces/:ws/apps/:app/releases` (`app:read`) returns the latest 100.
+
 ## Provisioning (step 1)
 
 One bounded step per task; anything that starts a provider operation returns `pending` and the controller polls (`DEPLOYMENT_LIMITS.stagePollMs`, 5 s), bounded by the stage limit (15 minutes, then `PROVISION_TIMEOUT`). Every step adopts what an earlier, crashed step created.

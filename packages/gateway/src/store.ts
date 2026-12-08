@@ -755,6 +755,13 @@ export class MemoryGatewayStore
           decision.promote,
           recipeSchemaVersion(artifact.recipe),
           now,
+          1 +
+            Math.max(
+              0,
+              ...[...this.releases.values()]
+                .filter((r) => r.workspaceId === ws && r.appId === record.appId)
+                .map((r) => r.appVersion ?? 0),
+            ),
         );
         // The release it replaces drains, then stays a rollback target for 30 days; what it
         // pinned is released to the ordinary retention sweeps (M13 step 4, M12 re-review N1).
@@ -845,6 +852,17 @@ export class MemoryGatewayStore
   ): Promise<ReleaseRecord | null> {
     const release = this.releases.get(`${workspaceId}/${releaseId}`);
     return release && release.appId === appId ? clone(release) : null;
+  }
+  public async releaseHistory(
+    workspaceId: string,
+    appId: string,
+    limit: number,
+  ): Promise<readonly ReleaseRecord[]> {
+    return [...this.releases.values()]
+      .filter((r) => r.workspaceId === workspaceId && r.appId === appId)
+      .sort((a, b) => (b.appVersion ?? 0) - (a.appVersion ?? 0))
+      .slice(0, limit)
+      .map((r) => clone(r));
   }
   public async overdueDeployments(
     now: Date,
@@ -940,6 +958,26 @@ export class PostgresGatewayStore
               'revision', t.revision+1)
           WHERE t.pinned AND NOT t.purging AND EXISTS (SELECT 1 FROM embody_platform_releases r
             WHERE r.workspace_id=t.workspace_id AND r.release_id=t.document->>'pinnedBy' AND r.document ? 'inactiveSince')`);
+      // Number releases promoted before versions existed, oldest first, after any number
+      // already assigned. The workspace locks keep a concurrent promotion from taking one.
+      await client.query(`SELECT id FROM embody_platform_workspaces w WHERE EXISTS
+        (SELECT 1 FROM embody_platform_releases r
+          WHERE r.workspace_id=w.id AND NOT (r.document ? 'appVersion'))
+        ORDER BY id FOR UPDATE`);
+      await client.query(`UPDATE embody_platform_releases r SET document = r.document
+          || jsonb_build_object('appVersion', n.next)
+          || coalesce((SELECT jsonb_build_object('deployedBy', d.document->>'actorId')
+               FROM embody_platform_deployments d
+               WHERE d.workspace_id=r.workspace_id AND d.deployment_id=r.deployment_id), '{}'::jsonb)
+        FROM (SELECT u.workspace_id, u.release_id,
+            coalesce((SELECT max((m.document->>'appVersion')::int) FROM embody_platform_releases m
+              WHERE m.workspace_id=u.workspace_id AND m.app_id=u.app_id),0)
+            + row_number() OVER (PARTITION BY u.workspace_id, u.app_id
+                ORDER BY (u.document->>'generation')::bigint, u.created_at) AS next
+          FROM embody_platform_releases u WHERE NOT (u.document ? 'appVersion')) n
+        WHERE r.workspace_id=n.workspace_id AND r.release_id=n.release_id`);
+      await client.query(`CREATE UNIQUE INDEX IF NOT EXISTS embody_platform_releases_version
+        ON embody_platform_releases (workspace_id, app_id, ((document->>'appVersion')::int))`);
       await client.query("COMMIT");
     } catch (error) {
       await client.query("ROLLBACK");
@@ -1833,6 +1871,13 @@ export class PostgresGatewayStore
           decision.promote,
           recipeSchemaVersion(artifact!.recipe),
           now,
+          // The workspace lock serializes promotions, so no two releases get one number.
+          (
+            await client.query<{ next: number }>(
+              "SELECT coalesce(max((document->>'appVersion')::int),0)+1 AS next FROM embody_platform_releases WHERE workspace_id=$1 AND app_id=$2",
+              [ws, record.appId],
+            )
+          ).rows[0]!.next,
         );
         // The release it replaces drains, then stays a rollback target for 30 days; what it
         // pinned goes back to the ordinary retention sweeps (M13 step 4, M12 re-review N1).
@@ -1985,6 +2030,18 @@ export class PostgresGatewayStore
         )
       ).rows[0]?.document ?? null
     );
+  }
+  public async releaseHistory(
+    workspaceId: string,
+    appId: string,
+    limit: number,
+  ): Promise<readonly ReleaseRecord[]> {
+    return (
+      await this.pool.query<{ document: ReleaseRecord }>(
+        "SELECT document FROM embody_platform_releases WHERE workspace_id=$1 AND app_id=$2 ORDER BY (document->>'appVersion')::int DESC NULLS LAST, created_at DESC LIMIT $3",
+        [workspaceId, appId, limit],
+      )
+    ).rows.map((row) => row.document);
   }
   public async overdueDeployments(
     now: Date,

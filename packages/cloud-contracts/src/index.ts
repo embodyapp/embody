@@ -224,7 +224,32 @@ export const AppStatusSchema = z.strictObject({
   lifecycleFence: generation,
   status: z.enum(["enabled", "disabled", "deleted"]),
   activeReleaseId: ReleaseIdSchema.nullable(),
+  /** The active release's version number, assigned by the platform at promotion. */
+  activeVersion: z.number().int().min(1).max(Number.MAX_SAFE_INTEGER).optional(),
 });
+const appVersion = z.number().int().min(1).max(Number.MAX_SAFE_INTEGER);
+/** How many releases one history reply carries (newest first). */
+export const RELEASE_HISTORY_LIMIT = 100;
+export const ReleaseSummarySchema = z.strictObject({
+  releaseId: ReleaseIdSchema,
+  /** Absent only on a release no migration has numbered yet. */
+  appVersion: appVersion.optional(),
+  createdAt: z.iso.datetime(),
+  /** The actor who submitted the deployment or rollback. */
+  deployedBy: z.string().min(1).optional(),
+  active: z.boolean(),
+  /** Set on a release promoted by a rollback: the release (and version) it restored. */
+  rollbackOf: ReleaseIdSchema.optional(),
+  restoredVersion: appVersion.optional(),
+  /** A replaced release can be rolled back to until this time. */
+  rollbackUntil: z.iso.datetime().optional(),
+});
+export const ReleaseListSchema = z.strictObject({
+  version,
+  ...binding,
+  releases: z.array(ReleaseSummarySchema).max(RELEASE_HISTORY_LIMIT),
+});
+export type ReleaseSummary = z.infer<typeof ReleaseSummarySchema>;
 export const AppListSchema = z
   .strictObject({
     version,

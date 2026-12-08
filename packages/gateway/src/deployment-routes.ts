@@ -11,6 +11,7 @@ import {
   HOSTED_PROFILE,
   hasPermission,
   publicError,
+  RELEASE_HISTORY_LIMIT,
   submissionFingerprint,
   type Permission,
 } from "@embody/cloud-contracts";
@@ -207,6 +208,14 @@ export function registerDeploymentRoutes(
     return id;
   };
 
+  const activeVersion = async (workspace: string, appId: string, releaseId: string | null) => {
+    if (releaseId === null) return {};
+    const release = await deadline(deps.store.release(workspace, appId, releaseId), timeout).catch(
+      opaque,
+    );
+    return release?.appVersion === undefined ? {} : { activeVersion: release.appVersion };
+  };
+
   // M14: the apps this credential may read, from the request's authoritative catalog snapshot
   // (no app is contacted). Apps the caller holds no `app:read` grant for are never listed.
   app.get("/v1/workspaces/:workspace/apps", routeOptions, async (request, reply) => {
@@ -235,7 +244,13 @@ export function registerDeploymentRoutes(
         status: status.status,
         activeReleaseId: status.activeReleaseId,
       }));
-    return reply.status(200).send({ version: 1, workspaceId: workspace, apps });
+    const versioned = await Promise.all(
+      apps.map(async (entry) => ({
+        ...entry,
+        ...(await activeVersion(workspace, entry.appId, entry.activeReleaseId)),
+      })),
+    );
+    return reply.status(200).send({ version: 1, workspaceId: workspace, apps: versioned });
   });
 
   app.get(prefix, routeOptions, async (request, reply) => {
@@ -254,7 +269,48 @@ export function registerDeploymentRoutes(
       lifecycleFence: status.lifecycleFence,
       status: status.status,
       activeReleaseId: status.activeReleaseId,
+      ...(await activeVersion(scope.workspace, scope.appId, status.activeReleaseId)),
     });
+  });
+
+  app.get(`${prefix}/releases`, routeOptions, async (request, reply) => {
+    const scope = authorize(request, "app:read");
+    const [status, history] = await deadline(
+      Promise.all([
+        deps.store.appStatus(scope.workspace, scope.appId),
+        deps.store.releaseHistory(scope.workspace, scope.appId, RELEASE_HISTORY_LIMIT),
+      ]),
+      timeout,
+    ).catch(opaque);
+    if (!status || status.status === "deleted") throw new DeploymentError("NOT_FOUND");
+    const versions = new Map(history.map((release) => [release.releaseId, release.appVersion]));
+    const releases = await Promise.all(
+      history.map(async (release) => {
+        // The restored release may be older than the page.
+        const restored = release.rollbackOf
+          ? (versions.get(release.rollbackOf) ??
+            (
+              await deadline(
+                deps.store.release(scope.workspace, scope.appId, release.rollbackOf),
+                timeout,
+              ).catch(opaque)
+            )?.appVersion)
+          : undefined;
+        return {
+          releaseId: release.releaseId,
+          ...(release.appVersion !== undefined ? { appVersion: release.appVersion } : {}),
+          createdAt: release.createdAt,
+          ...(release.deployedBy ? { deployedBy: release.deployedBy } : {}),
+          active: release.releaseId === status.activeReleaseId,
+          ...(release.rollbackOf ? { rollbackOf: release.rollbackOf } : {}),
+          ...(restored !== undefined ? { restoredVersion: restored } : {}),
+          ...(release.retainUntil ? { rollbackUntil: release.retainUntil } : {}),
+        };
+      }),
+    );
+    return reply
+      .status(200)
+      .send({ version: 1, workspaceId: scope.workspace, appId: scope.appId, releases });
   });
 
   app.post(`${prefix}/deployments`, routeOptions, async (request, reply) => {
