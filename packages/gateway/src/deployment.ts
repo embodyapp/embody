@@ -123,6 +123,13 @@ export interface CandidateRef {
 }
 
 export interface ReleaseRecord {
+  /**
+   * The app's version number: 1, 2, 3… in promotion order, assigned by the promotion
+   * transaction. Only promoted releases have one; a rollback gets a new number.
+   */
+  readonly appVersion?: number;
+  /** The actor who submitted the deployment or rollback that promoted this release. */
+  readonly deployedBy?: string;
   readonly workspaceId: string;
   readonly appId: string;
   readonly releaseId: string;
@@ -1022,8 +1029,11 @@ export function promotedRelease(
   },
   schemaVersion: number | undefined,
   now: Date,
+  appVersion: number,
 ): ReleaseRecord {
   return {
+    appVersion,
+    deployedBy: record.actorId,
     workspaceId: record.workspaceId,
     appId: record.appId,
     releaseId: promote.releaseId,
@@ -1176,6 +1186,12 @@ export interface DeploymentStore {
   ): Promise<void>;
   appStatus(workspaceId: string, appId: string): Promise<AppControl | null>;
   release(workspaceId: string, appId: string, releaseId: string): Promise<ReleaseRecord | null>;
+  /** The app's releases, highest version first. */
+  releaseHistory(
+    workspaceId: string,
+    appId: string,
+    limit: number,
+  ): Promise<readonly ReleaseRecord[]>;
   /** Overdue deployments, oldest due first, optionally within one workspace. */
   overdueDeployments(
     now: Date,
