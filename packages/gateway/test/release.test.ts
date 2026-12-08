@@ -453,6 +453,14 @@ describe("M13.d rollback restores previous code with data intact; incompatible r
     expect((await h.store.artifact(WS, APP, v1.artifactId!))!.pinnedBy).toBe(done.releaseId);
     expect((await h.store.artifact(WS, APP, v2.artifactId!))!.pinnedBy).toBeUndefined();
     expect((await h.store.release(WS, APP, v2.releaseId!))!.inactiveSince).toBeDefined();
+    // The rollback is a new version that names the one it restored.
+    expect(
+      (await h.store.releaseHistory(WS, APP, 10)).map((r) => [r.appVersion, r.rollbackOf]),
+    ).toEqual([
+      [3, v1.releaseId],
+      [2, undefined],
+      [1, undefined],
+    ]);
     await gateway.close();
   });
 

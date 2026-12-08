@@ -505,7 +505,18 @@ describe("M14 rollback", () => {
     expect(t.requests).toContain(`POST /v1/workspaces/${t.workspace}/apps/${APP}/rollback`);
     const scope = await t.run(["rollback", NAME, v1.releaseId], { token: t.caller.token });
     expect(scope.code).toBe(EXIT.forbidden);
-    const usage = await t.run(["rollback", NAME, "v1"]);
+    // A version number resolves to its release before the same route is called.
+    const byVersion = await t.run(["rollback", NAME, "v1"]);
+    expect(byVersion.code).toBe(EXIT.remote);
+    expect(byVersion.err).toContain("ROLLBACK_INCOMPATIBLE");
+    const unknown = await t.run(["rollback", NAME, "9"]);
+    expect(unknown.code).toBe(EXIT.notFound);
+    const history = await t.run(["apps", "releases", NAME]);
+    expect(history.code).toBe(0);
+    expect(history.out).toMatch(/^v2 +rel_\S+ +\S+ +alice +\(active\)\nv1 +rel_/);
+    const current = await t.run(["apps", "status", NAME, "--output", "json"]);
+    expect(JSON.parse(current.out)).toMatchObject({ activeVersion: 2 });
+    const usage = await t.run(["rollback", NAME, "latest"]);
     expect(usage.code).toBe(EXIT.usage);
   });
 });
