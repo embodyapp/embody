@@ -256,6 +256,8 @@ export const ReleaseSummarySchema = z.strictObject({
   restoredVersion: appVersion.optional(),
   /** A replaced release can be rolled back to until this time. */
   rollbackUntil: z.iso.datetime().optional(),
+  /** A snapshot of the data from right before this release converted it exists. */
+  snapshot: z.boolean().optional(),
 });
 export const ReleaseListSchema = z.strictObject({
   version,
@@ -316,6 +318,14 @@ export const AppManagementSchema = z.discriminatedUnion("operation", [
     operation: z.literal("rollback"),
     expectedGeneration: generation,
     releaseId: ReleaseIdSchema,
+    /**
+     * Only when stored records were converted since the target: `reverse` converts them back
+     * (the author's `down`; records written since are kept), `snapshot` restores the data as it
+     * was before the first conversion (everything written since is lost, so it must be confirmed).
+     * Omitted: `reverse` when every conversion can be reversed, otherwise the request is refused.
+     */
+    mode: z.enum(["reverse", "snapshot"]).optional(),
+    confirmDataLoss: z.literal(true).optional(),
   }),
   z.strictObject({
     version,

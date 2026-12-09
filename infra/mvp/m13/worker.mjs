@@ -16,6 +16,7 @@ import {
   PostgresGatewayStore,
   ReleaseStages,
   appResourceNames,
+  cloudRunConversionDriver,
   cloudRunHealthProbe,
   createDeploymentWorker,
 } from "../../../packages/gateway/dist/index.js";
@@ -101,6 +102,10 @@ const controller = new DeploymentController({
     identities: google,
     database,
     health: cloudRunHealthProbe({ serviceAccountEmail: platform.controllerServiceAccount }),
+    // The author's conversions run in the candidates (never in the worker).
+    conversions: cloudRunConversionDriver({
+      serviceAccountEmail: platform.controllerServiceAccount,
+    }),
     outputs: builds,
     store,
     migrations,

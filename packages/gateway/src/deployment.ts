@@ -63,6 +63,8 @@ export const DEPLOYMENT_LIMITS = Object.freeze({
   provisionStageMs: 15 * 60 * SECOND,
   /** M13: a candidate must become ready and pass its checks within this. */
   checkStageMs: 10 * 60 * SECOND,
+  /** A candidate that is ready and is converting stored records gets this long instead. */
+  convertStageMs: 90 * 60 * SECOND,
   /** M13: provider polls while a stage waits on a long-running operation. */
   stagePollMs: 5 * SECOND,
   /** M13: a replaced release's candidate keeps serving calls routed before the switch. */
@@ -96,6 +98,10 @@ export interface DeploymentRecord {
   readonly rollbackOf?: string;
   /** M15: a rollback of the active release itself with new secret versions (secret rotation). */
   readonly rollout?: boolean;
+  /** Rollback over converted records: how the data comes back (see the rollback contract). */
+  readonly rollbackMode?: "reverse" | "snapshot";
+  /** Rollback by snapshot: the snapshot to restore. */
+  readonly rollbackSnapshotId?: string;
   /** M13: the candidate the provisioning stage created, named and labelled from this record. */
   readonly candidate?: CandidateRef;
   /** When the current state was entered; bounds provisioning and readiness (M13). */
@@ -134,6 +140,11 @@ export interface ReleaseRecord {
   readonly appVersion?: number;
   /** The actor who submitted the deployment or rollback that promoted this release. */
   readonly deployedBy?: string;
+  /**
+   * Snapshot of the app's data taken immediately before this release converted stored records;
+   * restoring it is rollback option B. Absent when the release converted nothing.
+   */
+  readonly snapshotId?: string;
   readonly workspaceId: string;
   readonly appId: string;
   readonly releaseId: string;
@@ -169,7 +180,11 @@ export interface ReleaseRecord {
 }
 
 export class DeploymentError extends Error {
-  public constructor(public readonly code: PublicErrorCode) {
+  public constructor(
+    public readonly code: PublicErrorCode,
+    /** Printable ASCII telling the caller what to do; never provider output. */
+    public readonly detail?: string,
+  ) {
     super(publicError(code).message);
     this.name = "DeploymentError";
   }
@@ -428,6 +443,9 @@ export interface RollbackInput {
   readonly expectedGeneration: number;
   readonly actorId: string;
   readonly now: Date;
+  /** Decided by the route from the release history; see `planRollback`. */
+  readonly mode?: "reverse" | "snapshot";
+  readonly snapshotId?: string;
   /**
    * M15: the app's current secret versions, which the redeployed release uses instead of the
    * ones it was built with (a rotated, revoked value never comes back). Absent keeps them.
@@ -581,6 +599,10 @@ export function decideRollback(input: {
     artifactId: target.artifactId,
     rollbackOf: target.releaseId,
     ...(request.rollout ? { rollout: true } : {}),
+    ...(request.mode ? { rollbackMode: request.mode } : {}),
+    ...(request.mode === "snapshot" && request.snapshotId
+      ? { rollbackSnapshotId: request.snapshotId }
+      : {}),
     epoch: 1,
     dueAt: iso(now),
     crashes: 0,
@@ -762,7 +784,7 @@ export type StageOutcome =
   /** The stage finished: move to the next stage. */
   | { readonly kind: "advance"; readonly artifactId?: string; readonly candidate?: CandidateRef }
   /** Still running (a build, a provider operation): look again after `delayMs`, same attempt. */
-  | { readonly kind: "poll"; readonly delayMs: number }
+  | { readonly kind: "poll"; readonly delayMs: number; readonly reason?: string }
   /** A transient error while polling: back off, same attempt, bounded by `maxPollFailures`. */
   | { readonly kind: "poll-error"; readonly reason: string }
   /** The attempt failed transiently: next attempt after the M02 delay, or fail. */
@@ -773,7 +795,13 @@ export type StageOutcome =
    * Promotion CAS (promoting stage only). M13 carries the registration (route and manifest) the
    * transaction switches into the catalog; without one the catalog registration is unchanged.
    */
-  | { readonly kind: "promote"; readonly releaseId: string; readonly registration?: Registration };
+  | {
+      readonly kind: "promote";
+      readonly releaseId: string;
+      readonly registration?: Registration;
+      /** Snapshot of the app's data taken right before this release converted it. */
+      readonly snapshotId?: string;
+    };
 
 export interface CompletionFence {
   readonly workspaceId: string;
@@ -792,6 +820,7 @@ export type CompleteDecision =
         readonly releaseId: string;
         readonly generation: number;
         readonly registration?: Registration;
+        readonly snapshotId?: string;
       };
     };
 
@@ -850,7 +879,17 @@ export function decideComplete(input: {
       );
     }
     case "poll":
-      return withWake(settled(record, { failures: 0, dueAt: iso(ms + outcome.delayMs) }, ms));
+      return withWake(
+        settled(
+          record,
+          {
+            failures: 0,
+            dueAt: iso(ms + outcome.delayMs),
+            ...(outcome.reason ? { reason: outcome.reason } : {}),
+          },
+          ms,
+        ),
+      );
     case "poll-error": {
       if (record.failures + 1 >= DEPLOYMENT_LIMITS.maxPollFailures)
         return withWake(retried(record, outcome.reason, ms));
@@ -893,6 +932,7 @@ export function decideComplete(input: {
           releaseId: outcome.releaseId,
           generation: app.generation + 1,
           ...(outcome.registration ? { registration: outcome.registration } : {}),
+          ...(outcome.snapshotId ? { snapshotId: outcome.snapshotId } : {}),
         },
       };
     }
@@ -1075,6 +1115,7 @@ export function promotedRelease(
     readonly releaseId: string;
     readonly generation: number;
     readonly registration?: Registration;
+    readonly snapshotId?: string;
   },
   schemaVersion: number | undefined,
   now: Date,
@@ -1083,6 +1124,7 @@ export function promotedRelease(
   return {
     appVersion,
     deployedBy: record.actorId,
+    ...(promote.snapshotId ? { snapshotId: promote.snapshotId } : {}),
     workspaceId: record.workspaceId,
     appId: record.appId,
     releaseId: promote.releaseId,

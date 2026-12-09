@@ -158,6 +158,7 @@ export {
   type CandidateSpec,
   type CandidateState,
   type CandidateSweepOptions,
+  type ConversionDriver,
   type HealthProbe,
   type MigrationPolicyEntry,
   type ReleasePlatform,
@@ -187,6 +188,7 @@ export {
 export {
   GoogleReleaseProvider,
   ReleaseProviderError,
+  cloudRunConversionDriver,
   cloudRunHealthProbe,
   type GoogleReleaseProviderOptions,
 } from "./cloud-release.js";
@@ -226,7 +228,16 @@ export {
   type MemoryLogLine,
   type RuntimeLogQuery,
 } from "./runtime-logs.js";
-export { conversionRefusal, fieldChangeDetail, FIELD_CHANGE_REASON } from "./conversion-policy.js";
+export {
+  CONVERSION_FAILED_REASON,
+  FIELD_CHANGE_REASON,
+  conversionRefusal,
+  fieldChangeDetail,
+  pendingConversions,
+  rollbackSpan,
+  type PendingConversion,
+  type RollbackSpan,
+} from "./conversion-policy.js";
 export { hostedSigningIdentity } from "./identity.js";
 export { cloudRunInvocationToken, type CloudRunInvocationOptions } from "./cloud-run.js";
 import { createHash, randomUUID, timingSafeEqual } from "node:crypto";
@@ -1539,3 +1550,4 @@ export async function assertPublicDns(url: URL): Promise<void> {
     if (blockedHost(row.address))
       throw new ForbiddenError("Resolved endpoint address is not allowed");
 }
+export { SNAPSHOT_RETENTION_DAYS, snapshotIdFor } from "./release-stages.js";
