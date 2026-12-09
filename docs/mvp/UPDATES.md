@@ -1,6 +1,6 @@
 # Updating a deployed app: versions, conversions and rollback
 
-Everything here is built and tested locally (memory providers, real PostgreSQL, the packed CLI). What is **not yet proven** is the whole path on a production app (v1 → v2 → rollback on real Cloud Run and Cloud SQL): that needs an owner-approved live run ([Not yet proven](#not-yet-proven)).
+Everything here is built and proven: locally (memory providers, real PostgreSQL, the packed CLI) and live on Cloud Run and Cloud SQL ([Proof](#proof)).
 
 ## Decided (owner, 2026-12-07)
 
@@ -84,8 +84,8 @@ Limits and costs: about 1 MB per converted record; the swap holds the write lock
 - **The swap and the switch are two databases.** Between the data swap and the promotion (one controller step) the previous release can read converted records. If the promotion fails after the swap, the deploy ends failed and the app needs `embody rollback` (option A, or B with the snapshot). The swap is refused up front when the app's generation already moved; two deployments racing past that check at the same instant is not excluded.
 - **Records written after the snapshot and before a restore are lost** by definition of option B; the snapshot is taken as late as possible (just before the swap).
 - **Hosted apps are single-workspace**; conversions run for the app's workspace only.
-- Live candidates built before this change have no conversion endpoint; rolling back *from* one over a conversion is refused (it cannot have converted anything).
+- Candidates built before this change have no conversion endpoint; rolling back *from* one over a conversion is refused (it cannot have converted anything).
 
-## Not yet proven
+## Proof
 
-The proof on a production app (deploy v1 with data, deploy v2 with a conversion, roll back both ways) needs the live GCP suite and an owner-approved budget. Everything above is proven against real PostgreSQL with the app runtime role (`pnpm test:m13`) and over memory providers; the Cloud Run request path (ID tokens to `/_embody/convert`, the candidate environment) is covered by unit tests of the request shapes only. Candidates deployed by the live suite now also receive the two conversion variables; re-pin its environment cases when it is next run.
+The full path (deploy v1 with data, deploy v2 with a conversion, roll back both ways, a refused rename, a release without `down`) ran on the real topology with the packed CLI: **23/23, run `1e1852`, 2026-12-09** ([evidence](./evidence/M14-live-conversions-aba56b5/README.md)). Real PostgreSQL with the app runtime role covers the engine and the snapshot in `pnpm test:m13` and the storage suite. Not measured: large data sets and the storage cost of a snapshot of a large database, and the swap-to-switch window under load.

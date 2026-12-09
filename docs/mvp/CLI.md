@@ -218,6 +218,11 @@ The supported client is **Claude Code 2.1.296 over direct HTTP** (MD07, [MCP](./
 | `M14.b.stale-key` | revoked key: exit 3 for deploy and discovery |
 | `M14.b.cold-timeout` | the serving container frozen: a call with `--request-timeout 3` exits 7 with the cold-start note; it answers again after |
 | `M14.c.workspace-prefixes` | `/w/<ws>` URL, root plus profile workspace, root plus `--workspace`, and a reverse proxy under `/edge` (status and CRUD) |
+| `M14.d.conversion-refused` | (live only) a rename without a conversion: exit 8 naming `app.card.title`; version and data unchanged |
+| `M14.d.convert-deploy` | (live only) the same change with a conversion: next version, every record converted |
+| `M14.d.rollback-reverse` | (live only) default rollback converts back with `down`; a record written since is kept |
+| `M14.d.convert-nodown` | (live only) a conversion without `down` records a snapshot |
+| `M14.d.rollback-snapshot` | (live only) refused without a flag, states the loss, restores with `--confirm-data-loss`; later writes gone |
 | `M14.c.no-secrets` | no key and no source secret in any CLI output, gateway audit line, worker log, candidate log, build log or uploaded archive |
 
 The local topology ([`infra/mvp/m14`](../../infra/mvp/m14/)) is the real hosted gateway, M12 controller, M11 build admission and M13 release stages on the platform PostgreSQL fixture, with builds through the exact platform plan on local Docker ([M11 emulator](./BUILDS.md)) and candidates as Docker containers on per-app databases made by the provisioner role. Provider stand-ins make it local evidence only: no Cloud Run IAM or ingress, Cloud Tasks recorded but not delivered, JWKS over HTTP through a test-only preload in the candidate process (the admitted image is unchanged).
