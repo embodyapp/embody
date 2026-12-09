@@ -374,9 +374,7 @@ export async function runM14Journey(t) {
     const deployer = { profile: t.profiles.deployer };
     const caller = { profile: t.profiles.caller };
     const app = async () =>
-      JSON.parse(
-        (await cli(["apps", "status", cards, "--output", "json"], deployer)).out,
-      );
+      JSON.parse((await cli(["apps", "status", cards, "--output", "json"], deployer)).out);
     const releases = async () =>
       JSON.parse((await cli(["apps", "releases", cards, "--output", "json"], deployer)).out)
         .releases;
@@ -444,7 +442,10 @@ export async function runM14Journey(t) {
         "a record written since the deploy was lost or not converted back",
       );
       const top = (await releases())[0];
-      expect(top.restoredVersion === before.activeVersion, "history does not name the restored version");
+      expect(
+        top.restoredVersion === before.activeVersion,
+        "history does not name the restored version",
+      );
       return { version: after.activeVersion, restored: top.restoredVersion };
     });
 
@@ -463,7 +464,9 @@ export async function runM14Journey(t) {
       const target = String(nodown.activeVersion - 1);
       const refused = await cli(["rollback", cards, target, "--output", "json"], deployer);
       expect(
-        refused.code === 6 && /ROLLBACK_INCOMPATIBLE/.test(refused.err) && /snapshot/.test(refused.err),
+        refused.code === 6 &&
+          /ROLLBACK_INCOMPATIBLE/.test(refused.err) &&
+          /snapshot/.test(refused.err),
         `rollback without a down was not refused with guidance: ${refused.code} ${refused.err}`,
       );
       const unconfirmed = await cli(["rollback", cards, target, "--snapshot"], deployer);
