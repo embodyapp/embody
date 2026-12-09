@@ -16,6 +16,7 @@ import {
   type ReleaseManifest,
 } from "@embody/cloud-contracts";
 import { deterministicTaskName } from "@embody/host";
+import { fieldChangeDetail } from "./conversion-policy.js";
 import type { ArtifactRecord } from "./build-admission.js";
 import type { SourceRecord } from "./source-admission.js";
 import type { CatalogApp } from "./store.js";
@@ -1121,7 +1122,9 @@ export function deploymentStatus(record: DeploymentRecord): DeploymentStatus {
     expectedGeneration: record.expectedGeneration,
     cancellationFence: record.cancellationFence,
     lifecycleFence: record.lifecycleFence,
-    ...(record.state === "failed" ? { error: publicError(record.error ?? "BUILD_FAILED") } : {}),
+    ...(record.state === "failed"
+      ? { error: publicError(record.error ?? "BUILD_FAILED", fieldChangeDetail(record.reason)) }
+      : {}),
   };
 }
 

@@ -15,6 +15,8 @@ export interface EntityManifest {
   readonly description?: string;
   readonly schema: JsonSchema;
   readonly indexes: readonly string[];
+  /** Declared conversions in order; the code is not part of the manifest. */
+  readonly conversions?: readonly { readonly id: string; readonly reversible: boolean }[];
   readonly defaultSort?: { readonly field: string; readonly direction: "asc" | "desc" };
 }
 
@@ -202,6 +204,31 @@ function generatedActions(
   );
 }
 
+export const CONVERSION_ID = /^[a-z0-9][a-z0-9._-]{0,63}$/;
+export const MAX_CONVERSIONS_PER_ENTITY = 100;
+function conversionManifest(
+  target: string,
+  conversions: NonNullable<EntityDefinition["conversions"]>,
+): { id: string; reversible: boolean }[] {
+  if (conversions.length > MAX_CONVERSIONS_PER_ENTITY)
+    throw new TypeError(
+      `Entity ${target} declares more than ${MAX_CONVERSIONS_PER_ENTITY} conversions`,
+    );
+  const seen = new Set<string>();
+  return conversions.map((conversion) => {
+    if (!CONVERSION_ID.test(conversion.id))
+      throw new TypeError(`Entity ${target}: invalid conversion ID`);
+    if (seen.has(conversion.id))
+      throw new DuplicateRegistrationError(`Duplicate conversion ${conversion.id} on ${target}`);
+    seen.add(conversion.id);
+    if (typeof conversion.up !== "function")
+      throw new TypeError(`Entity ${target}: conversion ${conversion.id} needs an up function`);
+    if (conversion.down !== undefined && typeof conversion.down !== "function")
+      throw new TypeError(`Entity ${target}: conversion ${conversion.id} down must be a function`);
+    return { id: conversion.id, reversible: conversion.down !== undefined };
+  });
+}
+
 export interface CompileManifestOptions {
   readonly app?: AppMetadata;
 }
@@ -228,6 +255,9 @@ export function compileManifest(
         ...(definition.description === undefined ? {} : { description: definition.description }),
         schema: jsonSchema(definition.schema),
         indexes: [...(definition.indexes ?? [])].sort(),
+        ...(definition.conversions?.length
+          ? { conversions: conversionManifest(target, definition.conversions) }
+          : {}),
         ...(definition.defaultSort === undefined ? {} : { defaultSort: definition.defaultSort }),
       };
       for (const [actionTarget, action] of Object.entries(

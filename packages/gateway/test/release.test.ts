@@ -1,6 +1,6 @@
 import { SignJWT, generateKeyPair } from "jose";
 import { describe, expect, it } from "vitest";
-import { z } from "@embody/core";
+import { definePlugin, z, type EmbodyPlugin } from "@embody/core";
 import { platformInvokerVerifier } from "@embody/auth";
 import { BUILD_RECIPE, HOSTED_PROFILE, SOURCE_ADMISSION } from "@embody/cloud-contracts";
 import {
@@ -11,6 +11,7 @@ import {
   candidateOwner,
   createDeploymentWorker,
   createWorkspaceGateway,
+  deploymentStatus,
   MemoryAppIdentityProvider,
   PostgresAppDatabase,
   appResourceNames,
@@ -1030,5 +1031,63 @@ describe("M13 live run 5: the runtime DATABASE_URL is a valid URL in its Cloud S
       "/cloudsql/embody-cloud:us-central1:embody-test-m13-sql-abc123",
     );
     expect(parsed.pathname).toBe(`/${appResourceNames("emb", WS, APP).database}`);
+  });
+});
+
+const cardPlugin = (
+  fields: z.ZodRawShape,
+  conversions?: NonNullable<Parameters<typeof definePlugin>[0]["entities"]>[string]["conversions"],
+): EmbodyPlugin =>
+  definePlugin({
+    id: "app",
+    version: "0.1.0",
+    entities: { card: { schema: z.object(fields), ...(conversions ? { conversions } : {}) } },
+    actions: {
+      ping: { effect: "read" as const, input: z.object({}), handler: () => ({ ok: true }) },
+    },
+  });
+
+describe("renaming or removing a field needs a conversion", () => {
+  it("refuses a release that renames a field without one, naming the field, and keeps serving v1", async () => {
+    const h = await releaseHarness();
+    const v1 = await h.deploy([cardPlugin({ title: z.string(), note: z.string().optional() })]);
+    expect(v1.state).toBe("active");
+    const refused = await h.deploy([cardPlugin({ name: z.string() })]);
+    failedWith(
+      refused,
+      "CHECK_FAILED",
+      "FIELD_CHANGE_NEEDS_CONVERSION:app.card.note,app.card.title",
+    );
+    expect(deploymentStatus(refused).error).toMatchObject({
+      code: "CHECK_FAILED",
+      detail: "Renamed or removed without a conversion: app.card.note,app.card.title",
+    });
+    // The failed deploy took no version, and the previous release still serves.
+    expect((await h.catalog()).activeRelease).toBe(v1.releaseId);
+    expect((await h.store.releaseHistory(WS, APP, 10)).map((r) => r.appVersion)).toEqual([1]);
+  });
+
+  it("accepts the same change once a new conversion is declared, and adding fields is free", async () => {
+    const h = await releaseHarness();
+    await h.deploy([cardPlugin({ title: z.string() })]);
+    const added = await h.deploy([cardPlugin({ title: z.string(), tags: z.array(z.string()) })]);
+    expect(added.state).toBe("active");
+    const converted = await h.deploy([
+      cardPlugin({ name: z.string(), tags: z.array(z.string()) }, [
+        { id: "title-to-name", up: ({ title, ...rest }) => ({ ...rest, name: title }) },
+      ]),
+    ]);
+    expect(converted.state).toBe("active");
+    expect((await h.catalog()).registration!.manifest.entities["app.card"]!.conversions).toEqual([
+      { id: "title-to-name", reversible: false },
+    ]);
+    // A later release that removes another field needs a conversion of its own: the old one
+    // is already applied.
+    const removed = await h.deploy([
+      cardPlugin({ name: z.string() }, [
+        { id: "title-to-name", up: ({ title, ...rest }) => ({ ...rest, name: title }) },
+      ]),
+    ]);
+    failedWith(removed, "CHECK_FAILED", "FIELD_CHANGE_NEEDS_CONVERSION:app.card.tags");
   });
 });
