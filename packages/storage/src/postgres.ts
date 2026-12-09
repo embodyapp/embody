@@ -25,6 +25,7 @@ import type {
   DurableRepository,
   TransactionStatus,
 } from "./index.js";
+import { EntityConversions } from "./conversion.js";
 import { hostedSchemaCompatible, normalizeTimestamp, STORAGE_MIGRATIONS } from "./index.js";
 
 type Row = Record<string, unknown>;
@@ -804,11 +805,14 @@ class PostgresTransaction implements StorageTransaction {
 export class PostgresStorage implements StorageConnection {
   public readonly dialect = "postgres" as const;
   private readonly pool: Pool;
+  /** Staged, resumable conversion of stored records between entity shapes. */
+  public readonly conversions: EntityConversions;
   public constructor(
     config: PoolConfig,
     private readonly options: { schemaMode?: "migrate" | "verify" } = {},
   ) {
     this.pool = new Pool(config);
+    this.conversions = new EntityConversions((run) => this.withClient(run));
     // Server-side termination of an idle pooled connection must not crash the process;
     // the pool already discards that client.
     this.pool.on("error", () => undefined);

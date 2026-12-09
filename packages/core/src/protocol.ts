@@ -47,6 +47,14 @@ const entityManifestSchema = z
     description: z.string().max(2_000).optional(),
     schema: jsonSchema,
     indexes: z.array(z.string().max(100)).max(100),
+    conversions: z
+      .array(
+        z
+          .object({ id: z.string().regex(/^[a-z0-9][a-z0-9._-]{0,63}$/), reversible: z.boolean() })
+          .strict(),
+      )
+      .max(100)
+      .optional(),
     defaultSort: z
       .object({ field: z.string(), direction: z.enum(["asc", "desc"]) })
       .strict()

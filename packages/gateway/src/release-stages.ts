@@ -21,6 +21,7 @@ import {
   type DeploymentStore,
   type ReleaseRecord,
 } from "./deployment.js";
+import { conversionRefusal } from "./conversion-policy.js";
 import { wakeUrl } from "./wake-forwarder.js";
 import type {
   CandidateSweeper,
@@ -618,6 +619,10 @@ export class ReleaseStages implements DeploymentStages {
     const registration = await this.registration(context);
     if (typeof registration === "string")
       return fail(registration, rollback ? "ROLLBACK_INCOMPATIBLE" : "CHECK_FAILED");
+    const unconverted = rollback
+      ? null
+      : conversionRefusal(context.active?.registration?.manifest, registration.manifest);
+    if (unconverted) return fail(unconverted, "CHECK_FAILED");
     return { ok: true };
   }
 
@@ -636,6 +641,11 @@ export class ReleaseStages implements DeploymentStages {
         reason: registration,
         code: rollback ? "ROLLBACK_INCOMPATIBLE" : "CHECK_FAILED",
       };
+    const unconverted = rollback
+      ? null
+      : conversionRefusal(context.active?.registration?.manifest, registration.manifest);
+    if (unconverted)
+      return { ok: false, retryable: false, reason: unconverted, code: "CHECK_FAILED" };
     const inUse = await this.options.database.activeWorkflowVersions(
       this.names(context.deployment),
     );

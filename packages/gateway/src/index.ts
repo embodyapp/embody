@@ -191,6 +191,7 @@ export {
   type GoogleReleaseProviderOptions,
 } from "./cloud-release.js";
 export { registerDeploymentRoutes, type DeploymentRouteOptions } from "./deployment-routes.js";
+export { conversionRefusal, fieldChangeDetail, FIELD_CHANGE_REASON } from "./conversion-policy.js";
 export { hostedSigningIdentity } from "./identity.js";
 export { cloudRunInvocationToken, type CloudRunInvocationOptions } from "./cloud-run.js";
 import { createHash, randomUUID, timingSafeEqual } from "node:crypto";
