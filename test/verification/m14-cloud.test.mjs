@@ -80,9 +80,9 @@ test("M14 cloud gate refuses budgets above $6, a missing SQL proxy and combined 
     /embody-test/,
   );
   assert.throws(() => m14Approval({ ...env, EMBODY_MVP_CLOUD_BUDGET_APPROVED: "yes" }), /approved/);
-  // Six builds at their full 600 s timeout, SQL for four hours, $0.60 fixed: the approved
-  // projection (≈ $1.05 per run).
-  assert.equal(m14Projection(), 1.05);
+  // Nine builds at their full 600 s timeout (six journey builds plus three conversion cases),
+  // SQL for four hours, $0.60 fixed: ≈ $1.23 per run, well inside the approved $6 cap.
+  assert.equal(m14Projection(), 1.23);
   assert.ok(m14Projection() <= M14_LIMITS.maxBudgetUsd);
 });
 
