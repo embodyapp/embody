@@ -15,8 +15,11 @@ export const M14_LIMITS = Object.freeze({
   /** The owner-approved one-off live budget (2026-10-24). */
   maxBudgetUsd: 6,
   buildMinuteUsd: 0.006,
-  /** Cards v1, v2, v3 (cancelled), the failing build, the durable app, one spare. */
-  builds: 6,
+  /**
+   * Cards v1, v2, v3 (cancelled), the failing build, the durable app, one spare, plus the
+   * conversion cases: the refused rename, the converting release and the one without a reverse.
+   */
+  builds: 9,
   sqlHourUsd: 0.0222,
   sqlHours: 4,
   /** Gateway, worker and candidate requests, Cloud Tasks, images, secrets, buckets, logs. */
@@ -262,6 +265,8 @@ export async function runM14Suite(env, provider, deps) {
       pause: async () => undefined,
       resume: async () => undefined,
       coldTimeoutSeconds: M14_LIMITS.coldTimeoutSeconds,
+      // The live worker has the conversion driver, so the conversion cases run.
+      conversions: true,
       tasks: () => provider.wakeTasks(context, flowNames),
       mcpClient: deps.consumer.mcpClientFactory(deps.require),
       secrets: [deployer.token, caller.token, stale.token, operator.token, foreign.token, canary],

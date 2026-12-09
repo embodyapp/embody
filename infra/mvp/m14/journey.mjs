@@ -11,6 +11,7 @@
 //   pause(appId), resume(appId), coldTimeoutSeconds?, tasks() → wake tasks | null,
 //   mcpClient(configFile) → { tools(): names[], call(name, args) → result },
 //   secrets: string[], scan() → text to search for secrets (logs, audit, objects),
+//   conversions?: true when the topology's controller can run conversions (adds M14.d cases),
 // }
 import { readFile, stat } from "node:fs/promises";
 import { join } from "node:path";
@@ -37,6 +38,15 @@ export const M14_CASES = Object.freeze([
   "LOGS.audit",
   "LOGS.isolation",
   "M14.c.no-secrets",
+]);
+
+/** Only when the topology can run conversions (`t.conversions`): the live suite. */
+export const M14_CONVERSION_CASES = Object.freeze([
+  "M14.d.conversion-refused",
+  "M14.d.convert-deploy",
+  "M14.d.rollback-reverse",
+  "M14.d.convert-nodown",
+  "M14.d.rollback-snapshot",
 ]);
 
 const json = (text) => JSON.parse(text.trim().split("\n").at(-1));
@@ -477,6 +487,127 @@ export async function runM14Journey(t) {
     return { refused: 5 };
   });
 
+  if (t.conversions) {
+    const deployer = { profile: t.profiles.deployer };
+    const caller = { profile: t.profiles.caller };
+    const app = async () =>
+      JSON.parse((await cli(["apps", "status", cards, "--output", "json"], deployer)).out);
+    const releases = async () =>
+      JSON.parse((await cli(["apps", "releases", cards, "--output", "json"], deployer)).out)
+        .releases;
+    const get = async (id) => {
+      const result = await cli([cards, "card", "get", id, "--output", "json"], caller);
+      return result.code === 0 ? json(result.out).data : null;
+    };
+    const create = async (flag, value) => {
+      const result = await cli([cards, "card", "create", flag, value, "--output", "json"], caller);
+      expect(result.code === 0, `create exited ${result.code}: ${result.err}`);
+      return json(result.out).id;
+    };
+    const ids = [];
+    let before;
+    let converted;
+    let newId;
+    let nodown;
+
+    await record("M14.d.conversion-refused", async () => {
+      for (const name of ["Alpha", "Beta", "Gamma"]) ids.push(await create("--title", name));
+      before = await app();
+      const dir = await t.projects.variant(t.projects.cards, "rename");
+      const result = await cli(["deploy", dir, "--app", cards, "--output", "json"], deployer);
+      expect(result.code === 8, `rename without a conversion exited ${result.code}`);
+      expect(
+        result.err.includes("app.card.title") && result.err.includes("without a conversion"),
+        `the field was not named: ${result.err}`,
+      );
+      const after = await app();
+      expect(
+        after.activeReleaseId === before.activeReleaseId &&
+          after.activeVersion === before.activeVersion,
+        "the refused deploy changed the app or took a version",
+      );
+      expect((await get(cardId))?.title === "Renamed", "data touched by a refused deploy");
+      return { version: before.activeVersion };
+    });
+
+    await record("M14.d.convert-deploy", async () => {
+      const dir = await t.projects.variant(t.projects.cards, "convert");
+      const result = await cli(["deploy", dir, "--app", cards, "--output", "json"], deployer);
+      expect(result.code === 0, `conversion deploy exited ${result.code}: ${result.err}`);
+      converted = await app();
+      expect(converted.activeVersion === before.activeVersion + 1, "not the next version");
+      for (const id of [cardId, ...ids]) {
+        const data = await get(id);
+        expect(data?.name && !("title" in data), `record ${id} not converted`);
+      }
+      expect((await get(cardId)).name === "Renamed", "converted value changed");
+      return { version: converted.activeVersion, records: ids.length + 1 };
+    });
+
+    await record("M14.d.rollback-reverse", async () => {
+      newId = await create("--name", "Written under the new version");
+      const back = await cli(
+        ["rollback", cards, String(before.activeVersion), "--output", "json"],
+        deployer,
+      );
+      expect(back.code === 0, `reverse rollback exited ${back.code}: ${back.err}`);
+      const after = await app();
+      expect(after.activeVersion === converted.activeVersion + 1, "not a new version");
+      expect((await get(cardId))?.title === "Renamed", "old record not in the old shape");
+      expect(
+        (await get(newId))?.title === "Written under the new version",
+        "a record written since the deploy was lost or not converted back",
+      );
+      const top = (await releases())[0];
+      expect(
+        top.restoredVersion === before.activeVersion,
+        "history does not name the restored version",
+      );
+      return { version: after.activeVersion, restored: top.restoredVersion };
+    });
+
+    await record("M14.d.convert-nodown", async () => {
+      const dir = await t.projects.variant(t.projects.cards, "convert-nodown");
+      const result = await cli(["deploy", dir, "--app", cards, "--output", "json"], deployer);
+      expect(result.code === 0, `conversion deploy exited ${result.code}: ${result.err}`);
+      nodown = await app();
+      expect((await releases())[0].snapshot === true, "no snapshot recorded on the release");
+      expect((await get(newId))?.name === "Written under the new version", "not converted");
+      return { version: nodown.activeVersion };
+    });
+
+    await record("M14.d.rollback-snapshot", async () => {
+      const lostId = await create("--name", "Written after the snapshot");
+      const target = String(nodown.activeVersion - 1);
+      const refused = await cli(["rollback", cards, target, "--output", "json"], deployer);
+      expect(
+        refused.code === 6 &&
+          /ROLLBACK_INCOMPATIBLE/.test(refused.err) &&
+          /snapshot/.test(refused.err),
+        `rollback without a down was not refused with guidance: ${refused.code} ${refused.err}`,
+      );
+      const unconfirmed = await cli(["rollback", cards, target, "--snapshot"], deployer);
+      expect(
+        unconfirmed.code === 2 && /lost/.test(unconfirmed.err),
+        `snapshot rollback did not state the loss: ${unconfirmed.code} ${unconfirmed.err}`,
+      );
+      expect((await get(lostId))?.name, "the data changed before confirmation");
+      const done = await cli(
+        ["rollback", cards, target, "--snapshot", "--confirm-data-loss", "--output", "json"],
+        deployer,
+      );
+      expect(done.code === 0, `snapshot rollback exited ${done.code}: ${done.err}`);
+      const after = await app();
+      expect(after.activeVersion === nodown.activeVersion + 1, "not a new version");
+      expect((await get(cardId))?.title === "Renamed", "data not restored");
+      expect((await get(newId))?.title, "a record from before the conversion was lost");
+      expect((await get(lostId)) === null, "a record written after the snapshot survived");
+      const top = (await releases())[0];
+      expect(top.restoredVersion === Number(target), "history does not name the restored version");
+      return { version: after.activeVersion, restored: top.restoredVersion };
+    });
+  }
+
   await record("M14.c.no-secrets", async () => {
     const haystack = `${outputs.join("\n")}\n${await t.scan()}`;
     const leaked = t.secrets.filter((secret) => haystack.includes(secret));
@@ -484,6 +615,7 @@ export async function runM14Journey(t) {
     return { checkedBytes: haystack.length, secrets: t.secrets.length };
   });
 
-  const pass = M14_CASES.every((id) => cases[id]?.pass);
+  const expected = t.conversions ? [...M14_CASES, ...M14_CONVERSION_CASES] : M14_CASES;
+  const pass = expected.every((id) => cases[id]?.pass);
   return { pass, cases };
 }
