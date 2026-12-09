@@ -1,16 +1,24 @@
 # Updating a deployed app: versions, conversions and rollback
 
-Where this stands: version numbers and release history are built ([RELEASES](./RELEASES.md#version-numbers), [CLI](./CLI.md)). Declaring conversions, refusing a deploy that needs one, and the staged conversion engine are built (this page). Running a conversion during a deploy, per-app snapshots and the two rollback options are **not built yet**; their design is recorded below so the next change builds to it.
+Everything here is built and tested locally (memory providers, real PostgreSQL, the packed CLI). What is **not yet proven** is the whole path on a production app (v1 → v2 → rollback on real Cloud Run and Cloud SQL): that needs an owner-approved live run ([Not yet proven](#not-yet-proven)).
 
 ## Decided (owner, 2026-12-07)
 
 - Embody numbers versions (1, 2, 3…); authors never set them. A rollback gets a new number and records the version it restored. A failed deploy gets none.
 - A release that renames or removes a field must declare a conversion for the stored records.
-- Rollback after a conversion offers both options: **A. reverse conversion** (default; records written since the deploy are kept, converted back by the author's `down`) and **B. restore snapshot** (data back as it was just before the deploy; everything written since is lost, so the CLI states that and asks for confirmation). A release whose conversions have no `down` offers only B.
+- Rollback after a conversion offers both options: **A. reverse conversion** (default; records written since the deploy are kept, converted back by the author's `down`) and **B. restore snapshot** (data back as it was just before the conversion; everything written since is lost, so it needs explicit confirmation). A release whose conversions have no `down` offers only B.
+- Snapshots are kept 30 days, like releases (proposed in the card, applied here; change `SNAPSHOT_RETENTION_DAYS` to differ).
+
+## Updating an app
+
+1. Change the code. If an entity's field is renamed or removed, declare a conversion (below).
+2. `embody deploy --app <name>`. The release becomes the next version number. Check with `embody apps status <name>` (active version) and `embody apps releases <name>` (version, release ID, time, who deployed, which version a rollback restored, `snapshot` when one exists).
+3. Roll back with `embody rollback <name> <version>` ([CLI](./CLI.md)); see [Rolling back](#rolling-back).
+4. Workflows with running instances: ship the changed workflow under a new definition version, or wait for or cancel the instances ([RELEASES](./RELEASES.md#workflow-versions-and-subscriptions-step-6-m13e)). A deploy that drops a version still in use is refused.
 
 ## Declaring a conversion
 
-A conversion belongs to an entity and rewrites that entity's stored records. Add it in the same release that changes the shape; keep it afterwards (it is how the live release tells which conversions it has applied).
+A conversion belongs to an entity and rewrites that entity's stored records. Add it in the same release that changes the shape and keep it afterwards (it is how the live release tells which conversions it has applied).
 
 ```ts
 entities: {
@@ -27,44 +35,57 @@ entities: {
 },
 ```
 
-- `up` and `down` take a record's data and return its **complete** new data. They must be pure and deterministic: after a crash they can run again for the same record, and they must not call anything outside the function.
+- `up` and `down` take a record's data and return its **complete** new data. They must be pure and deterministic: after a crash they run again for the same record, and they must not call anything outside the function. They run in your app's own process, with your app's own database permissions.
+- Renaming a field is a removal plus an addition. Adding a field needs no conversion. Changing a field's type is not detected.
 - Without a `down`, the release can only be undone by restoring the snapshot.
-- Renaming a field is a removal plus an addition. Adding a field needs no conversion.
 
-### What the deploy checks
+### What a deploy does
 
-`embody deploy` is refused (`CHECK_FAILED`, exit 8) when a release removes a property from an entity's schema and declares no conversion that the live release has not declared before. The message names the fields:
+`embody deploy` is refused (`CHECK_FAILED`, exit 8) when a release removes a property from an entity's schema and declares no conversion the live release has not declared before. The message names the fields, the previous release keeps serving, data is untouched and no version number is used:
 
 ```text
 CHECK_FAILED: Release readiness check failed. Renamed or removed without a conversion: app.card.title. Declare a conversion on the entity (conversions: [{ id, up, down }]) and deploy again.
-The previous release (if any) keeps serving.
 ```
 
-Data is untouched, the previous release keeps serving and no version number is used. The check runs after the build, on the schema in the built manifest, before anything is promoted. Changing a field's type is not detected yet.
+When the release declares new conversions:
 
-## The conversion engine
+1. **Stage (while the previous release serves).** The controller asks the new release's service (`/_embody/convert`, platform-only: it accepts the deployment controller's identity and nothing else) to convert the stored records in batches into staged copies next to the live rows. The previous release keeps reading and writing the live rows, which are never touched here, so a conversion that fails or is interrupted at any point leaves the previous release serving correct data, and a retry resumes without converting a record twice. A throwing conversion fails the deploy (`CHECK_FAILED`, "A conversion of `app.card` failed; the stored data was not changed"). Staging may take up to 90 minutes in total.
+2. **Snapshot, catch up and swap (right before the switch).** Just before promoting, the controller takes the per-app snapshot, converts what was written since staging, and replaces the live data in one transaction under a short write lock (`SHARE ROW EXCLUSIVE`: readers continue, writers wait milliseconds to seconds). Records written while it ran are never lost or left in the old shape. If too much changed meanwhile it stages again and retries instead of holding the lock. The swap is refused when the app moved on (stale generation).
+3. **Promote.** The usual transaction switches route and manifest; the release records its snapshot (`snapshot` in `apps releases`).
 
-[`EntityConversions`](../../packages/storage/src/conversion.ts) (`PostgresStorage.conversions`) converts one entity's records for one workspace while the previous release keeps serving them:
+A deploy that fails or is cancelled purges its staged copies with its candidate.
 
-1. **`stage`** reads the live rows in batches, runs the chain of `up` (or `down`) functions and writes each converted copy next to the live rows under a reserved entity type no plugin can name (`$conv-stage:<run>`). Each batch commits together with its cursor, so a crash or failure resumes where it stopped. Staging reads only live rows, never its own output, so a record is converted once however often a batch is retried. **Live data is never half converted.** A failing conversion function surfaces as `ConversionError` with a fixed message (the author's error text is never exposed).
-2. **`apply`** takes a short write lock on the entity table (`SHARE ROW EXCLUSIVE`, readers continue; 5-second lock timeout), converts records created or changed since they were staged (more than `maxChanges`, default 2,000, means "stage again, then retry" instead of holding the lock), replaces the live data of every record from its staged copy in one transaction and records the run as applied. Records written while staging ran are therefore never lost or left in the old shape. Applying twice is a no-op.
-3. **`discard`** removes the staged copies after `apply`; **`abandon`** removes an unapplied run.
+## Rolling back
 
-It uses only the app runtime's own database permissions (data tables and `LOCK TABLE`): no DDL, no migration, no new platform authority. Conversion functions run in the app's own process.
+`embody rollback <name> <version>` (or a release ID). When nothing was converted since the target, only the code switches ([RELEASES](./RELEASES.md#rollback-steps-45-m13d)). When records were converted since the target:
 
-Limits: one write lock for the length of the final copy (milliseconds per thousand records; the statement timeout is raised to 120 s for that transaction); about 1 MB per converted record; per-workspace runs (hosted apps are single-workspace).
+| | A. Reverse conversion (default) | B. Restore snapshot |
+|---|---|---|
+| Command | `embody rollback app 1` (or `--reverse`) | `embody rollback app 1 --snapshot` |
+| Needs | a `down` on every conversion since the target | a snapshot (30 days) |
+| Records written since the deploy | **kept**, converted back | **lost** |
+| Confirmation | none | `--confirm-data-loss`; without it the CLI prints what would be lost and sends nothing |
 
-## Remaining design (not built)
+A reverses with the *live* release's `down` functions, in the live release's own service, using the same stage → catch up → swap sequence, then promotes the target on a fresh candidate. B restores the app's data (every table of its database, atomically; other apps are untouched) from the snapshot taken before the first conversion since the target, then promotes the target. Without a `down`, A is refused with a message pointing to B. Either way the rollback is a **new version** that names the one it restored. A snapshot that has expired fails the rollback with `ROLLBACK_INCOMPATIBLE` before anything else changes; the live release keeps serving.
 
-1. **Running it in a deploy.** The candidate (new code) exposes a controller-authenticated `/_embody/convert` that runs `stage`/`apply` with the author's functions, because the code to run is in the new release. The controller drives it from the checking stage (one time-boxed batch per task, polled like the build) and calls `apply` as the last step before the promotion transaction, after `canPromote`. Staging happens while the old release serves, so an interrupted or failed conversion leaves the old release serving correct data, and a retry resumes. The checking stage limit has to grow for conversions with a lot of data.
-2. **The switch.** `apply` and the route switch are two databases and cannot be one transaction. Between them (one controller step) the previous release can read converted records; if the promotion fails after `apply`, the deploy ends failed and the app needs `embody rollback` to a snapshot. Residual risk, to be documented with the deploy.
-3. **Snapshots.** Before every deploy that has pending conversions, a per-app snapshot: a logical copy of the app database's tables into a snapshot schema (restore swaps schemas in one transaction; per-app, never the shared instance). Retention proposed: 30 days, like releases.
-4. **Rollback.** Option A runs the active release's `down` conversions through the same engine (the active release's candidate holds the code), then promotes the rollback release. Option B restores the snapshot taken before the deploy, after a confirmation that names what is lost. Without `down` on every pending conversion only B is offered.
-5. **Proof on a production app** (v1 → v2 → rollback) needs an owner-approved live run.
+## How it works
 
-## Updating an app today
+- **Declaration** (`@embody/core`): `EntityDefinition.conversions`; the manifest lists each as `{ id, reversible }` (never the code).
+- **Refusal and planning** ([`conversion-policy.ts`](../../packages/gateway/src/conversion-policy.ts)): removed schema properties against the live release's manifest; pending conversions are the declared IDs the live release has not declared; a rollback's span is the live release's IDs the target lacks.
+- **Engine** ([`EntityConversions`](../../packages/storage/src/conversion.ts), `PostgresStorage.conversions`): `stage` (batches, each committed with its cursor, reading only live rows), `apply` (lock, convert the delta, replace the live data in one transaction, record the run as applied so a replay is a no-op), `discard`, `abandon`, `purge`. Staged copies and run records are rows of the entity table under reserved entity types no plugin can name, so it needs **no schema migration and no new database permission**.
+- **Endpoint** ([`createConversionRunner`](../../packages/host/src/conversion.ts)): resolves `plugin.entity` and the conversion IDs to the author's functions and answers counts and a fixed failure code, never the author's error text.
+- **Controller** ([`ReleaseStages`](../../packages/gateway/src/release-stages.ts)): drives the endpoint through a `ConversionDriver` (Cloud Run ID token as the controller identity, `cloudRunConversionDriver`); the candidate gets `EMBODY_CONVERT_AUDIENCE` and `EMBODY_CONVERT_INVOKER_EMAIL` only when a driver is configured. Without a driver a release that needs a conversion is refused (`CONVERSIONS_UNAVAILABLE`).
+- **Snapshots** (`AppDatabase.snapshot|restoreSnapshot|pruneSnapshots`, [`PostgresAppDatabase`](../../packages/gateway/src/app-database.ts)): a repeatable-read copy of every data table into a snapshot schema of the same app database (writers are not blocked), restored atomically (exclusive locks, truncate, insert parents first). Each snapshot schema carries its time; snapshots older than 30 days are dropped whenever the app next converts.
 
-1. Change the code. If a field is renamed or removed, declare the conversion (above).
-2. `embody deploy --app <name>`. The new release becomes the next version number; check with `embody apps status <name>` (active version) and `embody apps releases <name>` (history: version, release ID, time, who deployed, which version a rollback restored).
-3. Roll back with `embody rollback <name> <version>` (see [CLI](./CLI.md)). Rollback switches code, never data ([RELEASES](./RELEASES.md#rollback-steps-45-m13d)); until the remaining design above is built it is only safe to a version whose data shape matches the current data, which is why a deploy that changes stored data shapes is not yet supported end to end.
-4. Workflows with running instances: ship the changed workflow under a new definition version, or wait for or cancel the instances ([RELEASES](./RELEASES.md#workflow-versions-and-subscriptions-step-6-m13e)).
+Limits and costs: about 1 MB per converted record; the swap holds the write lock for the copy of one entity (milliseconds per thousand records; statement timeout raised to 120 s for that transaction); a snapshot stores one more copy of the app's data in its own database on the shared instance for up to 30 days (apps with large data should expect the storage cost of that); one conversion run per entity and deployment.
+
+## Residual risks
+
+- **The swap and the switch are two databases.** Between the data swap and the promotion (one controller step) the previous release can read converted records. If the promotion fails after the swap, the deploy ends failed and the app needs `embody rollback` (option A, or B with the snapshot). The swap is refused up front when the app's generation already moved; two deployments racing past that check at the same instant is not excluded.
+- **Records written after the snapshot and before a restore are lost** by definition of option B; the snapshot is taken as late as possible (just before the swap).
+- **Hosted apps are single-workspace**; conversions run for the app's workspace only.
+- Live candidates built before this change have no conversion endpoint; rolling back *from* one over a conversion is refused (it cannot have converted anything).
+
+## Not yet proven
+
+The proof on a production app (deploy v1 with data, deploy v2 with a conversion, roll back both ways) needs the live GCP suite and an owner-approved budget. Everything above is proven against real PostgreSQL with the app runtime role (`pnpm test:m13`) and over memory providers; the Cloud Run request path (ID tokens to `/_embody/convert`, the candidate environment) is covered by unit tests of the request shapes only. Candidates deployed by the live suite now also receive the two conversion variables; re-pin its environment cases when it is next run.

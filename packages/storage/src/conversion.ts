@@ -296,6 +296,36 @@ export class EntityConversions {
     });
   }
 
+  /**
+   * Removes every unapplied run whose ID starts with `prefix` and its staged copies (a failed or
+   * cancelled deployment). Applied runs keep their record so a replay stays a no-op.
+   */
+  public async purge(orgId: string, prefix: string): Promise<void> {
+    if (!RUN_ID.test(prefix)) throw new RangeError("Invalid conversion run prefix");
+    for (;;) {
+      const removed = await this.withClient(async (client) => {
+        await this.begin(client, orgId);
+        const result = await client.query(
+          `DELETE FROM embody_entities WHERE id IN (SELECT id FROM embody_entities
+            WHERE org_id = $1 AND starts_with(entity_type, $2) LIMIT 1000)`,
+          [orgId, `$conv-stage:${prefix}`],
+        );
+        await client.query("COMMIT");
+        return result.rowCount ?? 0;
+      });
+      if (removed === 0) break;
+    }
+    await this.withClient(async (client) => {
+      await this.begin(client, orgId);
+      await client.query(
+        `DELETE FROM embody_entities WHERE org_id = $1 AND entity_type = $2
+          AND starts_with(data->>'runId', $3) AND data->>'state' <> 'applied'`,
+        [orgId, RUN_TYPE, prefix],
+      );
+      await client.query("COMMIT");
+    });
+  }
+
   /** Deletes the staged copies after `apply`. The run record stays, so a replay is a no-op. */
   public async discard(plan: ConversionPlan): Promise<void> {
     validate(plan);
