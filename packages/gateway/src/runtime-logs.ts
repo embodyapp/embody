@@ -169,7 +169,12 @@ export function cloudLoggingFilter(
     `resource.type="cloud_run_revision"`,
     `(logName:"run.googleapis.com%2Fstdout" OR logName:"run.googleapis.com%2Fstderr")`,
     `timestamp>=${quote(query.since)}`,
-    ...(query.before ? [`timestamp<=${quote(query.before.time)}`] : []),
+    // Cursor times are whole milliseconds but Cloud Logging keeps finer timestamps: bound by the
+    // end of the cursor's millisecond so later-microsecond siblings are not skipped (the
+    // `olderThan` check on our side does the exact tie-break).
+    ...(query.before
+      ? [`timestamp<${quote(new Date(Date.parse(query.before.time) + 1).toISOString())}`]
+      : []),
     `(${sources.join(" OR ")})`,
     ...(query.requestId ? [`labels.${quote(LOG_LABELS.requestId)}=${quote(query.requestId)}`] : []),
   ];
