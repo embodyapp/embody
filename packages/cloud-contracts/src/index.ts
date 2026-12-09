@@ -162,13 +162,19 @@ export const PublicErrorSchema = z
   .strictObject({
     code: PublicErrorCodeSchema,
     message: z.string(),
+    /** Printable ASCII naming what to fix (for example the changed fields). Never provider output. */
+    detail: z
+      .string()
+      .max(400)
+      .regex(/^[\x20-\x7e]*$/)
+      .optional(),
   })
   .refine(
     (value) => value.message === publicMessages[value.code],
     "Only safe fixed messages are public",
   );
-export function publicError(code: z.infer<typeof PublicErrorCodeSchema>) {
-  return { code, message: publicMessages[code] };
+export function publicError(code: z.infer<typeof PublicErrorCodeSchema>, detail?: string) {
+  return { code, message: publicMessages[code], ...(detail ? { detail } : {}) };
 }
 export const DeploymentStatusSchema = z
   .strictObject({

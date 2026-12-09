@@ -127,7 +127,31 @@ export interface KernelContext {
   can(action: string, resource?: string): Promise<boolean> | boolean;
 }
 
+/** A stored record's data as plain JSON, before or after a conversion. */
+export type ConversionRecord = Readonly<Record<string, unknown>>;
+/**
+ * Turns every stored record of an entity from the previous shape into the new one (`up`) and,
+ * optionally, back (`down`, which makes a rollback keep records written since the deploy).
+ * Both must be pure and deterministic: they may run again for the same record after a crash,
+ * and must return the record's complete new data.
+ */
+export interface EntityConversion {
+  /**
+   * Stable name, unique within the entity, 1-64 characters of `a-z0-9._-`. A conversion
+   * with an ID the live app has not declared yet is pending for the next deploy. Never reuse or
+   * change an ID, and keep declared conversions in order.
+   */
+  readonly id: string;
+  readonly up: (data: ConversionRecord) => ConversionRecord | Promise<ConversionRecord>;
+  readonly down?: (data: ConversionRecord) => ConversionRecord | Promise<ConversionRecord>;
+}
+
 export interface EntityDefinition<TSchema extends z.ZodObject = z.ZodObject> {
+  /**
+   * Conversions for records stored by earlier versions, oldest first. Required in the deploy
+   * that renames or removes a field of this entity.
+   */
+  readonly conversions?: readonly EntityConversion[];
   readonly description?: string;
   readonly schema: TSchema;
   readonly indexes?: readonly (keyof z.output<TSchema> & string)[];

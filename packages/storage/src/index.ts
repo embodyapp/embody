@@ -1,6 +1,14 @@
 /** Framework-neutral storage ports shared by database adapters. */
 
 export { PostgresStorage } from "./postgres.js";
+export {
+  ConversionError,
+  EntityConversions,
+  type ConversionApplyResult,
+  type ConversionPlan,
+  type ConversionProgress,
+  type ConversionStep,
+} from "./conversion.js";
 export type { PoolConfig } from "pg";
 export { SqliteStorage } from "./sqlite.js";
 export type StorageDialect = "sqlite" | "postgres";

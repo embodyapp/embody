@@ -75,3 +75,41 @@ describe("manifest compiler", () => {
     ).toThrow(/duplicate plugin/i);
   });
 });
+
+describe("entity conversions in the manifest", () => {
+  const plugin = (conversions: unknown) =>
+    definePlugin({
+      id: "kanban",
+      version: "1.0.0",
+      entities: { card: { schema: cardSchema, conversions } as never },
+    });
+  it("lists declared conversions in order with whether each can be reversed", () => {
+    const manifest = compileManifest([
+      plugin([
+        { id: "a", up: (d: object) => d, down: (d: object) => d },
+        { id: "b.v2", up: (d: object) => d },
+      ]),
+    ]);
+    expect(manifest.entities["kanban.card"]!.conversions).toEqual([
+      { id: "a", reversible: true },
+      { id: "b.v2", reversible: false },
+    ]);
+    expect(compileManifest([plugin(undefined)]).entities["kanban.card"]).not.toHaveProperty(
+      "conversions",
+    );
+  });
+  it("rejects duplicate, malformed and non-function conversions", () => {
+    const up = (d: object) => d;
+    expect(() =>
+      compileManifest([
+        plugin([
+          { id: "a", up },
+          { id: "a", up },
+        ]),
+      ]),
+    ).toThrow(/Duplicate/);
+    expect(() => compileManifest([plugin([{ id: "A b", up }])])).toThrow(/invalid conversion ID/);
+    expect(() => compileManifest([plugin([{ id: "a" }])])).toThrow(/up function/);
+    expect(() => compileManifest([plugin([{ id: "a", up, down: 1 }])])).toThrow(/down/);
+  });
+});

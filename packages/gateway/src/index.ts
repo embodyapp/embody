@@ -226,6 +226,7 @@ export {
   type MemoryLogLine,
   type RuntimeLogQuery,
 } from "./runtime-logs.js";
+export { conversionRefusal, fieldChangeDetail, FIELD_CHANGE_REASON } from "./conversion-policy.js";
 export { hostedSigningIdentity } from "./identity.js";
 export { cloudRunInvocationToken, type CloudRunInvocationOptions } from "./cloud-run.js";
 import { createHash, randomUUID, timingSafeEqual } from "node:crypto";

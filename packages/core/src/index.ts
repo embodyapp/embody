@@ -16,6 +16,8 @@ export {
   type ExecutionOptions,
   type EmbodyPlugin,
   type EntityBulkUpdate,
+  type ConversionRecord,
+  type EntityConversion,
   type EntityDefinition,
   type EntityListOptions,
   type EntityRecord,
