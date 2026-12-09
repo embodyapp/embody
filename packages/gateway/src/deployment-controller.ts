@@ -58,7 +58,11 @@ export type StageResult =
     };
 /** What the promoting step reports before the promotion transaction (M13). */
 export type PromoteResult =
-  | { readonly ok: true; readonly registration?: Registration }
+  | {
+      readonly ok: true;
+      readonly registration?: Registration;
+      readonly snapshotId?: string;
+    }
   | {
       readonly ok: false;
       readonly retryable: boolean;
@@ -407,6 +411,7 @@ export class DeploymentController {
               kind: "promote",
               releaseId: newReleaseId(),
               ...(result.registration ? { registration: result.registration } : {}),
+              ...(result.snapshotId ? { snapshotId: result.snapshotId } : {}),
             };
           if (result.retryable) return { kind: "retry", reason: result.reason };
           return { kind: "fail", code: result.code ?? "CHECK_FAILED", reason: result.reason };
@@ -415,7 +420,9 @@ export class DeploymentController {
         const limit =
           record.state === "provisioning"
             ? DEPLOYMENT_LIMITS.provisionStageMs
-            : DEPLOYMENT_LIMITS.checkStageMs;
+            : record.reason === "CONVERTING"
+              ? DEPLOYMENT_LIMITS.convertStageMs
+              : DEPLOYMENT_LIMITS.checkStageMs;
         if (now.getTime() - Date.parse(record.stageStartedAt ?? record.createdAt) > limit)
           return record.state === "provisioning"
             ? { kind: "fail", code: "DEPENDENCY_UNAVAILABLE", reason: "PROVISION_TIMEOUT" }
@@ -426,7 +433,12 @@ export class DeploymentController {
             : await this.options.stages.check(context);
         if (result.ok)
           return { kind: "advance", ...(result.candidate ? { candidate: result.candidate } : {}) };
-        if (result.pending) return { kind: "poll", delayMs: DEPLOYMENT_LIMITS.stagePollMs };
+        if (result.pending)
+          return {
+            kind: "poll",
+            delayMs: DEPLOYMENT_LIMITS.stagePollMs,
+            ...(result.reason === "CONVERTING" ? { reason: result.reason } : {}),
+          };
         if (result.retryable) return { kind: "retry", reason: result.reason };
         return {
           kind: "fail",

@@ -1133,7 +1133,15 @@ describe("renaming or removing a field needs a conversion", () => {
   });
 
   it("accepts the same change once a new conversion is declared, and adding fields is free", async () => {
-    const h = await releaseHarness();
+    const h = await releaseHarness({
+      conversions: {
+        send: () =>
+          Promise.resolve({
+            ok: true as const,
+            result: { state: "ready", staged: 0, applied: true, converted: 0, replay: false },
+          }),
+      },
+    });
     await h.deploy([cardPlugin({ title: z.string() })]);
     const added = await h.deploy([cardPlugin({ title: z.string(), tags: z.array(z.string()) })]);
     expect(added.state).toBe("active");

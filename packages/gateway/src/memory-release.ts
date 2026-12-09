@@ -178,6 +178,7 @@ export class MemoryAppDatabase implements AppDatabase {
       password: string | null;
       rows: Map<string, string>;
       workflows: WorkflowVersionInUse[];
+      snapshots: Map<string, { rows: Map<string, string>; takenAt: Date }>;
     }
   >();
   public constructor(private readonly policy: readonly MigrationPolicyEntry[]) {}
@@ -194,6 +195,7 @@ export class MemoryAppDatabase implements AppDatabase {
         password: null,
         rows: new Map(),
         workflows: [],
+        snapshots: new Map(),
       });
     return Promise.resolve();
   }
@@ -227,6 +229,32 @@ export class MemoryAppDatabase implements AppDatabase {
     db.applied.push(next.version);
     db.applied.sort((a, b) => a - b);
     return Promise.resolve("applied");
+  }
+  public snapshot(names: AppResourceNames, snapshotId: string, now: Date): Promise<void> {
+    const db = this.db(names);
+    if (!db.snapshots.has(snapshotId))
+      db.snapshots.set(snapshotId, { rows: new Map(db.rows), takenAt: now });
+    return Promise.resolve();
+  }
+  public restoreSnapshot(
+    names: AppResourceNames,
+    snapshotId: string,
+  ): Promise<"restored" | "missing"> {
+    const db = this.db(names);
+    const snapshot = db.snapshots.get(snapshotId);
+    if (!snapshot) return Promise.resolve("missing");
+    db.rows = new Map(snapshot.rows);
+    return Promise.resolve("restored");
+  }
+  public pruneSnapshots(names: AppResourceNames, before: Date): Promise<number> {
+    const db = this.db(names);
+    let removed = 0;
+    for (const [id, snapshot] of db.snapshots)
+      if (snapshot.takenAt < before) {
+        db.snapshots.delete(id);
+        removed += 1;
+      }
+    return Promise.resolve(removed);
   }
   public activeWorkflowVersions(names: AppResourceNames): Promise<readonly WorkflowVersionInUse[]> {
     return Promise.resolve([...this.db(names).workflows]);

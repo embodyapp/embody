@@ -191,6 +191,16 @@ describe("M14 rollback", () => {
     expect(history.out).toMatch(/^v2 +rel_\S+ +\S+ +alice +\(active\)\nv1 +rel_/);
     const current = await t.run(["apps", "status", NAME, "--output", "json"]);
     expect(JSON.parse(current.out)).toMatchObject({ activeVersion: 2 });
+    // Rollback by snapshot is stated and confirmed before anything is sent.
+    const before = t.requests.length;
+    const snapshot = await t.run(["rollback", NAME, "v1", "--snapshot"]);
+    expect(snapshot.code).toBe(EXIT.usage);
+    expect(snapshot.err).toContain("No snapshot");
+    expect(t.requests.slice(before).some((request) => request.includes("/rollback"))).toBe(false);
+    expect((await t.run(["rollback", NAME, "v1", "--snapshot", "--reverse"])).code).toBe(
+      EXIT.usage,
+    );
+    expect((await t.run(["rollback", NAME, "v1", "--confirm-data-loss"])).code).toBe(EXIT.usage);
     const usage = await t.run(["rollback", NAME, "latest"]);
     expect(usage.code).toBe(EXIT.usage);
   });

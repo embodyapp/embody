@@ -84,7 +84,7 @@ Readiness is side-effect free: the candidate is owned by this deployment and run
 
 Refused explicitly with `409 ROLLBACK_INCOMPATIBLE` ("Rollback target is no longer retained or is incompatible with current data or workflows."): the active release, a release past its 30-day inactive retention (its artifact and source may be gone), a release promoted before M13 (no registration), a target whose artifact or source is gone. Checked against the app's database by the stages, failing the rollback deployment with the same public code: the schema reader floor, and workflow versions still in use that the target lacks. Unknown releases are `404`, a stale generation `409 STALE_GENERATION`. The target's artifact and source are retained at least as long as the rollback deployment.
 
-Data stays as it is: a rollback switches code, never data. The live suite records the app's data checksum before and after.
+Data stays as it is unless stored records were converted since the target: then a rollback converts them back or restores the pre-conversion snapshot ([UPDATES](./UPDATES.md#rolling-back)); otherwise a rollback switches code, never data. The live suite records the app's data checksum before and after.
 
 ## Workflow versions and subscriptions (step 6, M13.e)
 
