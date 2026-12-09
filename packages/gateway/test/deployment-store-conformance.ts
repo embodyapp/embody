@@ -11,11 +11,16 @@ import {
   type DeploymentStore,
   type DeploymentWake,
   type GatewayStore,
+  type ManagementStore,
   type SourceStore,
 } from "../src/index.js";
 import { APP, pin, seedDeployableApp } from "./deployment-fixture.js";
 
-type Store = GatewayStore & SourceStore & ArtifactStore & DeploymentStore;
+type Store = GatewayStore &
+  SourceStore &
+  ArtifactStore &
+  DeploymentStore &
+  Pick<ManagementStore, "appLogs" | "appServices" | "auditLog">;
 const T0 = new Date("2030-01-01T00:00:00.000Z");
 const at = (ms: number) => new Date(T0.getTime() + ms);
 const DAY = 86_400_000;
@@ -487,6 +492,78 @@ export function deploymentStoreConformance(name: string, factory: () => Promise<
         ),
       ).toEqual([]);
       expect(await store.transactionStatus("not-a-txid")).toBe("unknown");
+    });
+
+    it("logs card: request/deployment log filters, the app's services and the audit query", async () => {
+      const { submission } = await seedDeployableApp(store, workspace, T0);
+      const { record } = await submit(submission());
+      const claim = await claimed(record);
+      await store.completeDeployment(
+        fenceOf(claim),
+        { kind: "advance", candidate: { service: "emb-c0123", endpoint: "https://c.example" } },
+        at(1000),
+        hook,
+      );
+      expect(await store.appServices(workspace, APP)).toEqual([
+        { deploymentId: record.deploymentId, service: "emb-c0123" },
+      ]);
+      expect(await store.appServices(workspace, "app_other00001")).toEqual([]);
+      // Audit records of three actors and outcomes (admitted then completed, as the gateway does).
+      const audit = async (requestId: string, actorId: string, outcome: string, extra = {}) => {
+        const base = {
+          requestId,
+          orgId: workspace,
+          appId: APP,
+          target: "cards.create",
+          actorId,
+          surface: "http" as const,
+          durationMs: 0,
+        };
+        await store.admit({ ...base, outcome: "unknown" });
+        await store.complete({ ...base, outcome, durationMs: 7, ...extra });
+      };
+      await audit("req-ok-1", "alice", "success");
+      await audit("req-denied-1", "bob", "failure", { errorCode: "FORBIDDEN" });
+      await audit("req-agent-1", "agent-7", "unknown", {
+        errorCode: "INTERNAL_ERROR",
+        subjectId: "carol",
+        client: "claude",
+      });
+      const since = "2000-01-01T00:00:00.000Z";
+      const all = await store.auditLog({ workspaceId: workspace, appId: APP, limit: 50, since });
+      expect(all.map((e) => [e.requestId, e.outcome]).sort()).toEqual([
+        ["req-agent-1", "unknown"],
+        ["req-denied-1", "denied"],
+        ["req-ok-1", "success"],
+      ]);
+      const agent = all.find((e) => e.requestId === "req-agent-1")!;
+      expect(agent).toMatchObject({ actorId: "agent-7", subjectId: "carol", client: "claude" });
+      const query = { workspaceId: workspace, appId: APP, limit: 50, since };
+      expect(
+        (await store.auditLog({ ...query, outcome: "denied" })).map((e) => e.requestId),
+      ).toEqual(["req-denied-1"]);
+      // An actor filter also finds calls an agent made for that person.
+      expect(
+        (await store.auditLog({ ...query, actorId: "carol" })).map((e) => e.requestId),
+      ).toEqual(["req-agent-1"]);
+      expect(
+        (await store.auditLog({ ...query, requestId: "req-ok-1" })).map((e) => e.actorId),
+      ).toEqual(["alice"]);
+      // Bounded: limit + 1 at most (the extra one says another page exists).
+      expect(await store.auditLog({ ...query, limit: 1 })).toHaveLength(2);
+      // Another workspace or app sees none of it.
+      const elsewhere = `ws_${randomBytes(8).toString("hex")}`;
+      await store.createWorkspace(elsewhere);
+      expect(await store.auditLog({ ...query, workspaceId: elsewhere })).toEqual([]);
+      expect(await store.auditLog({ ...query, appId: "app_other00001" })).toEqual([]);
+      // Log filters: one request's entry, or one deployment's.
+      const logs = { workspaceId: workspace, appId: APP, limit: 50, since };
+      expect(
+        (await store.appLogs({ ...logs, requestId: "req-ok-1" })).map((e) => [e.kind, e.id]),
+      ).toEqual([["request", "req-ok-1"]]);
+      expect(
+        (await store.appLogs({ ...logs, deploymentId: record.deploymentId })).map((e) => e.kind),
+      ).toEqual(["deployment"]);
     });
   });
 }

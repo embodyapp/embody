@@ -189,7 +189,11 @@ describe.skipIf(!url || !migrationUrl)("M12 controller on real PostgreSQL (test:
       const results = await Promise.all(
         Array.from({ length: 9 }, (_, i) => controllers[i % 3]!.handle(task!.body)),
       );
-      expect(results.filter((r) => r.outcome.startsWith("advance"))).toHaveLength(1);
+      // Each stage is claimed once. A delivery that starts after the first advance committed may
+      // drive the next stage (the task is still due), so assert no stage advanced twice.
+      const advances = results.map((r) => r.outcome).filter((o) => o.startsWith("advance"));
+      expect(advances.length).toBeGreaterThanOrEqual(1);
+      expect(new Set(advances).size).toBe(advances.length);
       // Keep redelivering through all three while driving.
       for (let round = 0; round < 200; round++) {
         const due = (await queue.due(ws, clock.now())) as Task[];

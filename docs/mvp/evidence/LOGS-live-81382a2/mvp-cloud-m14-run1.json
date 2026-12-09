@@ -1,0 +1,155 @@
+{
+  "gate": "mvp-cloud-m14",
+  "status": "passed",
+  "timestamp": "2026-12-09T08:19:45.471Z",
+  "commit": "81382a2088a54bd425b8d9e466e2800159790869",
+  "dirty": false,
+  "node": "v24.21.0",
+  "lockfileSha256": "06b98e9657acabac1bd56de45a905d0f3006c8a754954c818001cf375bdc2a12",
+  "schemaSourceSha256": "8d8f04a1f76a2eb5bc7554ed53522a19575d156e9013630b988bbb2f567397de",
+  "platformSchemaSourceSha256": "49575097a438c1e62c9e70deec3ba09ff30399087fcdf7a3b26d5764cdaef99c",
+  "postgresFixtureSha256": "452d210ed819f640cc713a860d189b1be18a690519227605cab9423459c39fb2",
+  "counts": {
+    "passed": 21,
+    "failed": 0,
+    "skipped": 0
+  },
+  "images": [],
+  "suites": ["m14"],
+  "releaseGate": false,
+  "pendingSuites": ["m15", "m16", "m17", "m20", "m21"],
+  "m14": {
+    "pass": true,
+    "runId": "9f73cb",
+    "projectionUsd": 1.05,
+    "estimatedUsd": 0.72,
+    "builds": 4,
+    "buildMinutes": 5.887549999999999,
+    "deployments": 6,
+    "cases": {
+      "setUp": {
+        "pass": true,
+        "gateway": "public Cloud Run gateway with M10 source routes"
+      },
+      "M14.a.deploy-returns-id": {
+        "pass": true,
+        "ms": 3593,
+        "deploymentId": "dep_6955019cffaf2ce34615e7fa",
+        "state": "accepted"
+      },
+      "M14.a.reconnect-by-id": {
+        "pass": true,
+        "ms": 231373,
+        "releaseId": "rel_7a856faa7fb5d59dd0469eef",
+        "resumedSameId": true
+      },
+      "M14.a.discover": {
+        "pass": true,
+        "ms": 1490,
+        "apps": 2
+      },
+      "M14.a.crud": {
+        "pass": true,
+        "ms": 5082,
+        "operations": 6
+      },
+      "M14.a.durable-workflow": {
+        "pass": true,
+        "ms": 241358,
+        "releaseId": "rel_18434dfd81ddcd431ac64904",
+        "instanceStatus": "pending",
+        "wakeTasks": 1
+      },
+      "M14.a.interrupt-keeps-running": {
+        "pass": true,
+        "ms": 194422,
+        "deploymentId": "dep_6eb4559f5510fd8b1cb85041",
+        "finalState": "active"
+      },
+      "M14.a.cancel-fenced": {
+        "pass": true,
+        "ms": 5504,
+        "deploymentId": "dep_c883320666f4901d8bc7431e",
+        "fence": 1
+      },
+      "M14.a.rollback": {
+        "pass": true,
+        "ms": 76571,
+        "rolledBackTo": "rel_7a856faa7fb5d59dd0469eef",
+        "newRelease": "rel_19ac23052a8eb06f7d0e943b"
+      },
+      "M14.a.mcp-setup": {
+        "pass": true,
+        "ms": 1381,
+        "url": "<gateway>/w/ws_m149f73cb/mcp/m14-cards"
+      },
+      "M14.b.malformed-source": {
+        "pass": true,
+        "ms": 169,
+        "exit": 2,
+        "message": "Packaging failed: embody.config.ts (or .mts/.js/.mjs) is required"
+      },
+      "M14.b.build-failure": {
+        "pass": true,
+        "ms": 81902,
+        "exit": 8
+      },
+      "M14.b.missing-scope": {
+        "pass": true,
+        "ms": 796,
+        "exit": 4
+      },
+      "M14.b.stale-key": {
+        "pass": true,
+        "ms": 858,
+        "exits": [3, 3]
+      },
+      "M14.b.cold-timeout": {
+        "pass": true,
+        "ms": 1572,
+        "exit": 7,
+        "deadlineSeconds": 0.05
+      },
+      "M14.c.workspace-prefixes": {
+        "pass": true,
+        "ms": 2443,
+        "forms": ["workspace URL", "root + profile workspace", "reverse proxy", "--workspace flag"]
+      },
+      "LOGS.trace-request": {
+        "pass": true,
+        "ms": 15445,
+        "requestId": "f661b63c-b224-49a3-8f77-c06c76369260",
+        "runtime": "included",
+        "gatewayLines": 2,
+        "appLines": 1,
+        "appError": "NOT_FOUND",
+        "consoleLink": true
+      },
+      "LOGS.audit": {
+        "pass": true,
+        "ms": 2982,
+        "outcomes": ["denied", "failure", "success", "unknown"],
+        "denied": 1
+      },
+      "LOGS.isolation": {
+        "pass": true,
+        "ms": 4643,
+        "refused": 5
+      },
+      "M14.c.no-secrets": {
+        "pass": true,
+        "ms": 97611,
+        "checkedBytes": 859602,
+        "secrets": 6
+      },
+      "cleanup": {
+        "pass": true,
+        "leftovers": [],
+        "removed": 31,
+        "projectIamUnchanged": true,
+        "servicesEnabled": [],
+        "iamOriginalUnchanged": true
+      }
+    }
+  }
+}

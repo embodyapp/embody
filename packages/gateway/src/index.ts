@@ -194,6 +194,41 @@ export {
 } from "./cloud-release.js";
 export { registerDeploymentRoutes, type DeploymentRouteOptions } from "./deployment-routes.js";
 export {
+  MemorySecretVault,
+  customerSecretName,
+  currentReferences,
+  resolveReferences,
+  secretManagerVault,
+  type LifecycleInput,
+  type LifecycleOperation,
+  type LifecycleResult,
+  type ManagementStore,
+  type SecretNaming,
+  type SecretRecord,
+  type SecretVault,
+  type StopScope,
+  type AppService,
+  type AuditQuery,
+  type LogQuery,
+} from "./management.js";
+export {
+  type BuildLogReader,
+  type LogRouteOptions,
+  type SecretRouteOptions,
+} from "./management-routes.js";
+/** Re-exported so gateway entry points need no direct host dependency. */
+export { structuredLogger, type StructuredLogger } from "@embody/host";
+export {
+  MemoryLogProvider,
+  cloudLoggingFilter,
+  cloudLoggingProvider,
+  runtimeEntry,
+  type CloudLoggingProviderOptions,
+  type LogProvider,
+  type MemoryLogLine,
+  type RuntimeLogQuery,
+} from "./runtime-logs.js";
+export {
   CONVERSION_FAILED_REASON,
   FIELD_CHANGE_REASON,
   conversionRefusal,
@@ -234,8 +269,11 @@ import {
 import {
   DirectEventTransport,
   GENUI_RESOURCE_READ_SCOPE,
+  errorDetail,
+  severityFor,
   type EventDestination,
   type EventDirectory,
+  type StructuredLogger,
 } from "@embody/host";
 import { GENUI_MIME_TYPE, genUiResourceIntegrity, parseGenUiResourceJson } from "@embody/genui";
 import {
@@ -672,6 +710,11 @@ export interface GatewayOptions {
   readonly invocationToken?: (origin: string) => Promise<string>;
   /** Defaults to an in-memory log; use `jsonLineAuditSink()` or a durable sink in production. */
   readonly audit?: AuditSink;
+  /**
+   * Structured request, error and audit lines (Cloud Logging shape, `structuredLogger` from
+   * `@embody/host`), labelled with the request ID, workspace and app. Absent: none.
+   */
+  readonly log?: StructuredLogger;
   readonly limiter?: FixedWindowRateLimiter;
   readonly environment?: "development" | "production";
   readonly mcp?: {
@@ -764,19 +807,80 @@ export function createGateway(options: GatewayOptions): FastifyInstance {
     // force-close them. Stateless mode keeps the default so in-flight dispatches can drain.
     ...(mcpSessionMode === "stateful" ? { forceCloseConnections: true } : {}),
   });
-  const audit = options.audit ?? new MemoryAuditLog();
+  const log = options.log;
+  const baseAudit = options.audit ?? new MemoryAuditLog();
+  // Every dispatch audit record is also a log line, so one request ID finds who called what.
+  const audit: AuditSink = log
+    ? {
+        append(record) {
+          baseAudit.append(record);
+          log.write(
+            record.outcome === "success"
+              ? "INFO"
+              : record.outcome === "unknown"
+                ? "ERROR"
+                : "WARNING",
+            {
+              event: "audit",
+              requestId: record.requestId,
+              ...(record.orgId ? { workspaceId: record.orgId } : {}),
+              ...(record.appId ? { appId: record.appId } : {}),
+              ...(record.target ? { target: record.target } : {}),
+              outcome: record.outcome,
+              ...(record.errorCode ? { errorCode: record.errorCode } : {}),
+              durationMs: record.durationMs,
+              ...(record.actorId ? { actorId: record.actorId } : {}),
+              ...(record.subjectId ? { subjectId: record.subjectId } : {}),
+              ...(record.client ? { client: record.client } : {}),
+              ...(record.surface ? { surface: record.surface } : {}),
+            },
+          );
+        },
+      }
+    : baseAudit;
+  const failures = new WeakMap<FastifyRequest, unknown>();
+  const started = new WeakMap<FastifyRequest, number>();
+  if (log)
+    app.addHook("onResponse", async (request, reply) => {
+      const route = request.routeOptions.url;
+      if (!route || route === "/health" || route.endsWith("/.well-known/jwks.json")) return;
+      const params = request.params as Record<string, unknown>;
+      const word = (value: unknown) => (typeof value === "string" ? value : undefined);
+      const workspaceId = word(params["workspace"]);
+      const appId = word(params["app"]) ?? word(params["appId"]);
+      const target = word(params["target"]);
+      const error = failures.get(request);
+      const code =
+        error === undefined ? undefined : toErrorEnvelope(error, "-", "production").body.error.code;
+      log.write(severityFor(reply.statusCode), {
+        event: "http.request",
+        requestId: String(reply.getHeader("x-request-id") ?? ""),
+        ...(workspaceId ? { workspaceId } : {}),
+        ...(appId ? { appId } : {}),
+        ...(target ? { target } : {}),
+        method: request.method,
+        route,
+        status: reply.statusCode,
+        durationMs: Date.now() - (started.get(request) ?? Date.now()),
+        ...(code ? { errorCode: code } : {}),
+        // Server faults only, and never for errors the platform raised on purpose.
+        ...(reply.statusCode >= 500 && code === "INTERNAL_ERROR" ? errorDetail(error) : {}),
+      });
+    });
   const fetcher = boundedFetch(options.fetch ?? fetch, options.actionTimeoutMs);
   const inFlight = new Map<string, { promise: Promise<void>; resolve: () => void }>();
   const controllers = new Set<AbortController>();
   const requestSignals = new WeakMap<FastifyRequest, AbortSignal>();
   app.setErrorHandler((error, request, reply) => {
     const requestId = String(reply.getHeader("x-request-id") ?? request.id);
+    failures.set(request, error);
     const result = toErrorEnvelope(error, requestId, options.environment ?? "production");
     if (error instanceof DispatchRateLimitedError)
       reply.header("retry-after", String(error.retryAfterSeconds));
     void reply.status(result.status).send(result.body);
   });
   app.addHook("onRequest", async (request, reply) => {
+    started.set(request, Date.now());
     const requestId = randomUUID();
     reply.header("x-request-id", requestId);
     const controller = new AbortController();

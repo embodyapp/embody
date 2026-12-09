@@ -218,6 +218,8 @@ export function createM13GcpProvider({
             condition: { title: "m13 app secrets only", expression: conditions.secrets },
           },
           { role: "roles/cloudsql.client", members: [sa(n.gatewayAccount.email)] },
+          // Logs card: the gateway reads its own and the apps' runtime lines (filters it builds).
+          { role: "roles/logging.viewer", members: [sa(n.gatewayAccount.email)] },
         ];
       });
       await secret(n.gatewayKey, undefined, runId);
@@ -346,6 +348,8 @@ export function createM13GcpProvider({
         EMBODY_M12_QUEUE: context.queuePath,
         EMBODY_M12_TASK_URL: `${workerUrl}/_embody/tasks/deployment`,
         EMBODY_M12_INVOKER: context.invoker.email,
+        // Structured logs (trace field) and the runtime log reader.
+        EMBODY_GCP_PROJECT: project,
         // Later suites' gateway settings (M14: the source routes); never secrets.
         ...extra,
       };
@@ -405,6 +409,7 @@ export function createM13GcpProvider({
         region: REGION,
         // Durable apps' wake tasks go to the worker's stable per-app wake route (review B1).
         wakeBaseUrl: workerUrl,
+        logProject: project,
       };
       const env = {
         EMBODY_M12_RECIPE: JSON.stringify(recipe),

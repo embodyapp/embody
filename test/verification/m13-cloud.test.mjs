@@ -107,6 +107,7 @@ test("release grants: no IAM admin, resource-level actAs on runtimes, conditione
     "candidate|run.invoker:worker",
     "candidate|run.invoker:wake-invoker",
     "gateway|project:roles/cloudsql.client",
+    "gateway|project:roles/logging.viewer",
   ];
   assert.equal(evaluateReleaseBindings(good).pass, true);
   for (const bad of [

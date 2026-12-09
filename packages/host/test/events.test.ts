@@ -171,3 +171,101 @@ describe("durable event workers", () => {
     });
   });
 });
+
+describe("M15.e dead-letter controls", () => {
+  const operator = (orgId: string, scopes: readonly string[] = ["local:*"]) => ({
+    principal: { orgId, actorId: "olivia", actorType: "human" as const, roles: [], scopes },
+  });
+
+  async function deadLettered() {
+    const directory = await mkdtemp(join(tmpdir(), "embody-dead-letters-"));
+    const storage = new SqliteStorage({ filename: join(directory, "events.sqlite") });
+    stores.push(storage);
+    await storage.ensureSchema();
+    const handled: string[] = [];
+    const state = { failing: true };
+    const kernel = new Kernel({
+      storage: {
+        ensureSchema: () => Promise.resolve(),
+        transaction: storage.transaction.bind(storage),
+        close: () => Promise.resolve(),
+      },
+      plugins: [
+        {
+          id: "local",
+          version: "1.0.0",
+          events: {
+            "kanban.card.created": (event) => {
+              if (state.failing) throw new Error("mail provider down");
+              handled.push(event.id);
+            },
+          },
+        },
+      ],
+    });
+    await kernel.boot();
+    const id = "55555555-5555-4555-8555-555555555555";
+    await storage.transaction("org-a", (tx) =>
+      tx.outbox.enqueue("org-a", { id, eventName: "kanban.card.created", payload: { secret: 1 } }),
+    );
+    const worker = new OutboxWorker({ storage, kernel });
+    await worker.tick();
+    return { storage, kernel, handled, state, id, worker };
+  }
+
+  it("an authorized operator's retry delivers exactly once and shows no payload", async () => {
+    const { kernel, handled, state, id, worker } = await deadLettered();
+    expect(handled).toEqual([]);
+    const listed = (await kernel.execute("local.deadLetters.list", {}, operator("org-a"))) as {
+      deadLetters: Array<Record<string, unknown>>;
+    };
+    expect(listed.deadLetters).toEqual([
+      expect.objectContaining({ id, eventName: "kanban.card.created", attempts: 1 }),
+    ]);
+    expect(JSON.stringify(listed)).not.toContain("secret");
+    state.failing = false;
+    expect(await kernel.execute("local.deadLetters.retry", { id }, operator("org-a"))).toEqual({
+      id,
+      status: "pending",
+    });
+    await worker.tick();
+    await worker.tick();
+    expect(handled).toEqual([id]);
+    // Retrying again (now completed) or purging it is not found; a replay never redelivers.
+    await expect(
+      kernel.execute("local.deadLetters.retry", { id }, operator("org-a")),
+    ).rejects.toMatchObject({ code: "NOT_FOUND" });
+    await worker.tick();
+    expect(handled).toEqual([id]);
+    expect(await kernel.execute("local.deadLetters.list", {}, operator("org-a"))).toEqual({
+      deadLetters: [],
+    });
+  });
+
+  it("a foreign tenant cannot see, retry or purge it; a caller without the scope is refused", async () => {
+    const { kernel, handled, state, id, worker } = await deadLettered();
+    state.failing = false;
+    expect(await kernel.execute("local.deadLetters.list", {}, operator("org-b"))).toEqual({
+      deadLetters: [],
+    });
+    for (const target of ["local.deadLetters.retry", "local.deadLetters.purge"])
+      await expect(kernel.execute(target, { id }, operator("org-b"))).rejects.toMatchObject({
+        code: "NOT_FOUND",
+      });
+    await expect(
+      kernel.execute("local.deadLetters.retry", { id }, operator("org-a", ["other:*"])),
+    ).rejects.toMatchObject({ code: "FORBIDDEN" });
+    await worker.tick();
+    expect(handled).toEqual([]);
+    // Still dead-lettered for its own tenant; purge resolves it without delivering.
+    expect(await kernel.execute("local.deadLetters.purge", { id }, operator("org-a"))).toEqual({
+      id,
+      purged: true,
+    });
+    expect(await kernel.execute("local.deadLetters.list", {}, operator("org-a"))).toEqual({
+      deadLetters: [],
+    });
+    await worker.tick();
+    expect(handled).toEqual([]);
+  });
+});
