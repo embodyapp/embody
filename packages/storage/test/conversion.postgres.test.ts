@@ -193,6 +193,24 @@ describePostgres("entity conversions on PostgreSQL", { timeout: 60_000 }, () => 
     expect(Object.values(await live(b)).every((data) => "name" in data)).toBe(true);
   });
 
+  it("purges unapplied runs by prefix and keeps applied ones", async () => {
+    const org = `org-${randomUUID()}`;
+    await seed(org, 4);
+    const prefix = `dep_${randomUUID().replaceAll("-", "")}.`;
+    const dropped = plan(org, { runId: `${prefix}kanban.card.up` });
+    await storage!.conversions.stage(dropped);
+    await storage!.conversions.purge(org, prefix);
+    // The purged run starts over: nothing was staged, so it stages everything again.
+    expect(await storage!.conversions.stage(dropped)).toMatchObject({ staged: 4 });
+    expect(await storage!.conversions.apply(dropped)).toMatchObject({ applied: true });
+    await storage!.conversions.purge(org, prefix);
+    expect(await storage!.conversions.apply(dropped)).toMatchObject({
+      applied: true,
+      replay: true,
+    });
+    expect(Object.values(await live(org)).every((data) => data["n"] === 1)).toBe(true);
+  });
+
   it("reverses a conversion, keeping records written since", async () => {
     const org = `org-${randomUUID()}`;
     await seed(org, 4);

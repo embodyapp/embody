@@ -622,6 +622,143 @@ describe.skipIf(!enabled)("M13 on real PostgreSQL (test:m13)", { timeout: 60_000
     });
   });
 
+  describe("snapshots and conversions on a real per-app database", () => {
+    const database = new PostgresAppDatabase({
+      provisionerUrl: provisionerUrl ?? "postgresql://unset@127.0.0.1/postgres",
+      runtimeHost: new URL(provisionerUrl ?? "postgresql://127.0.0.1").host,
+      migrations,
+      runtimeFunctions: STORAGE_RUNTIME_FUNCTIONS,
+    });
+    const provision = async () => {
+      const names = appResourceNames("emt", workspace(), "app_kanban0001");
+      await database.ensure(names);
+      const password = randomBytes(24).toString("base64url");
+      await database.setCredential(names, password, "1");
+      while (
+        (await database.applyNextMigration(names, BUILD_RECIPE.storageSchemaVersion)) === "applied"
+      );
+      const storage = new PostgresStorage(
+        { connectionString: database.runtimeUrl(names, password), max: 3 },
+        { schemaMode: "verify" },
+      );
+      return { names, storage };
+    };
+    const org = "ws_snapshot0001";
+    const rows = (storage: PostgresStorage) =>
+      storage.transaction(org, async (tx) =>
+        (await tx.entities.list<Record<string, unknown>>(org, "card", { limit: 100 }))
+          .map((record) => [record.id, record.data] as const)
+          .sort((a, b) => (a[0] < b[0] ? -1 : 1)),
+      );
+
+    const outboxCount = (storage: PostgresStorage) =>
+      storage.transaction(org, async (tx) => (await tx.outbox.list({ limit: 100 })).length);
+
+    it("a snapshot restores every data table exactly, and only that app", async () => {
+      const a = await provision();
+      const b = await provision();
+      try {
+        await a.storage.transaction(org, async (tx) => {
+          await tx.entities.create(org, "card", { data: { title: "one" } });
+          await tx.entities.create(org, "card", { data: { title: "two" } });
+          await tx.outbox.enqueue(org, { eventName: "card.created", payload: { n: 1 } });
+        });
+        await b.storage.transaction(org, (tx) =>
+          tx.entities.create(org, "card", { data: { title: "other app" } }),
+        );
+        const before = await rows(a.storage);
+        const otherBefore = await rows(b.storage);
+        const id = `snap_dep_${randomBytes(6).toString("hex")}`;
+        await database.snapshot(a.names, id, new Date());
+        await database.snapshot(a.names, id, new Date()); // idempotent
+        // Writes after the snapshot: an edit, a delete, a new record and another event.
+        await a.storage.transaction(org, async (tx) => {
+          const [first, second] = await tx.entities.list<Record<string, unknown>>(org, "card");
+          await tx.entities.update(org, "card", first!.id, { data: { title: "edited" } });
+          await tx.entities.delete(org, "card", second!.id);
+          await tx.entities.create(org, "card", { data: { title: "new" } });
+          await tx.outbox.enqueue(org, { eventName: "card.created", payload: { n: 2 } });
+        });
+        expect(await rows(a.storage)).not.toEqual(before);
+        expect(await database.restoreSnapshot(a.names, id)).toBe("restored");
+        expect(await rows(a.storage)).toEqual(before);
+        // Every data table comes back, not only the entities: the outbox has one event again.
+        expect(await outboxCount(a.storage)).toBe(1);
+        expect(await rows(b.storage)).toEqual(otherBefore);
+        expect(await database.restoreSnapshot(a.names, "snap_missing")).toBe("missing");
+        // Retention: only snapshots older than the cutoff go.
+        expect(await database.pruneSnapshots(a.names, new Date(Date.now() - DAY))).toBe(0);
+        expect(await database.pruneSnapshots(a.names, new Date(Date.now() + DAY))).toBe(1);
+        expect(await database.restoreSnapshot(a.names, id)).toBe("missing");
+      } finally {
+        await a.storage.close();
+        await b.storage.close();
+      }
+    });
+
+    it("converts and reverses with the app runtime's own permissions, once per record", async () => {
+      const { names, storage } = await provision();
+      try {
+        await storage.transaction(org, async (tx) => {
+          for (let i = 0; i < 12; i++)
+            await tx.entities.create(org, "card", { data: { title: `card ${i}` } });
+        });
+        const up = {
+          id: "title-to-name",
+          apply: ({ title, ...rest }: Record<string, unknown>) => ({
+            ...rest,
+            name: title,
+            n: Number(rest["n"] ?? 0) + 1,
+          }),
+        };
+        const plan = { runId: "dep_pg.app.card.up", orgId: org, entityType: "card", steps: [up] };
+        await storage.conversions.stage(plan, { batchSize: 5 });
+        await database.snapshot(names, "snap_dep_pg", new Date());
+        expect(await storage.conversions.apply(plan)).toMatchObject({
+          applied: true,
+          converted: 12,
+        });
+        const converted = await rows(storage);
+        expect(converted.every(([, data]) => "name" in data && data["n"] === 1)).toBe(true);
+        // Records written under the new version, then the reverse conversion keeps them.
+        await storage.transaction(org, (tx) =>
+          tx.entities.create(org, "card", { data: { name: "new version", n: 1 } }),
+        );
+        const down = {
+          runId: "dep_pg.app.card.down",
+          orgId: org,
+          entityType: "card",
+          steps: [
+            {
+              id: "title-to-name",
+              apply: ({ name, n, ...rest }: Record<string, unknown>) => ({
+                ...rest,
+                title: name,
+                n: Number(n) - 1,
+              }),
+            },
+          ],
+        };
+        await storage.conversions.stage(down);
+        expect(await storage.conversions.apply(down)).toMatchObject({
+          applied: true,
+          converted: 13,
+        });
+        const reversed = await rows(storage);
+        expect(reversed).toHaveLength(13);
+        expect(reversed.every(([, data]) => "title" in data && data["n"] === 0)).toBe(true);
+        // Option B instead: the snapshot has the 12 original records and nothing else.
+        expect(await database.restoreSnapshot(names, "snap_dep_pg")).toBe("restored");
+        const restored = await rows(storage);
+        expect(restored).toHaveLength(12);
+        expect(restored.every(([, data]) => "title" in data && !("n" in data))).toBe(true);
+        await storage.conversions.purge(org, "dep_pg.");
+      } finally {
+        await storage.close();
+      }
+    });
+  });
+
   describe("crash matrix with SIGKILLed workers (real release stages and app database)", () => {
     let store: PostgresGatewayStore;
     let queue: ReturnType<typeof createTableQueue>;

@@ -7,6 +7,7 @@ import {
   type CandidateProvider,
   type CandidateSpec,
   type CandidateState,
+  type ConversionDriver,
   type HealthProbe,
 } from "./release-stages.js";
 
@@ -583,6 +584,43 @@ export function cloudRunHealthProbe(options: {
       } catch {
         return false;
       }
+    },
+  };
+}
+
+/**
+ * Talks to a candidate's `/_embody/convert` as the controller identity (a Cloud Run ID token for
+ * the candidate's own URL). Bounded: no redirects, small replies, one request per call.
+ */
+export function cloudRunConversionDriver(options: {
+  readonly serviceAccountEmail: string;
+  readonly fetch?: typeof fetch;
+}): ConversionDriver {
+  const fetcher = options.fetch ?? fetch;
+  const token = cloudRunInvocationToken({
+    serviceAccountEmail: options.serviceAccountEmail,
+    fetch: fetcher,
+  });
+  return {
+    async send(endpoint, request, signal) {
+      const response = await fetcher(`${endpoint}/_embody/convert`, {
+        method: "POST",
+        headers: {
+          authorization: `Bearer ${await token(endpoint)}`,
+          "content-type": "application/json",
+        },
+        body: JSON.stringify(request),
+        redirect: "error",
+        signal: AbortSignal.any([signal, AbortSignal.timeout(40_000)]),
+      });
+      const text = await response.text();
+      if (!response.ok || text.length > 65_536)
+        throw new ReleaseProviderError(`Conversion request failed (${response.status})`);
+      const body = JSON.parse(text) as { ok?: unknown; code?: unknown; result?: unknown };
+      if (body.ok === true) return { ok: true, result: body.result };
+      if (body.ok === false && body.code === "CONVERSION_FAILED")
+        return { ok: false, code: "CONVERSION_FAILED" };
+      throw new ReleaseProviderError("Unexpected conversion reply");
     },
   };
 }

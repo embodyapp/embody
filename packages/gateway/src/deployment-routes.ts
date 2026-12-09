@@ -33,6 +33,7 @@ import {
   type PublicErrorCode,
 } from "./deployment.js";
 import { deploymentWakeHook, reconcileDeployments } from "./deployment-controller.js";
+import { rollbackSpan } from "./conversion-policy.js";
 
 export interface DeploymentRouteOptions {
   /** Defaults to the workspace gateway store when it implements DeploymentStore. */
@@ -103,8 +104,8 @@ export function registerDeploymentRoutes(
   const timeout = deps.storageTimeoutMs ?? 10_000;
   const wake = deploymentWakeHook(deps.queue);
   const prefix = "/v1/workspaces/:workspace/apps/:app";
-  const fail = (reply: FastifyReply, code: PublicErrorCode) =>
-    reply.status(STATUS[code]).send({ error: publicError(code) });
+  const fail = (reply: FastifyReply, code: PublicErrorCode, detail?: string) =>
+    reply.status(STATUS[code]).send({ error: publicError(code, detail) });
   const authorize = (request: FastifyRequest, permission: Permission) => {
     const { workspace, app: appId } = request.params as { workspace: string; app: string };
     const { credential, catalog, principal } = deps.current();
@@ -188,7 +189,7 @@ export function registerDeploymentRoutes(
       _request: FastifyRequest,
       reply: FastifyReply,
     ) => {
-      if (error instanceof DeploymentError) return fail(reply, error.code);
+      if (error instanceof DeploymentError) return fail(reply, error.code, error.detail);
       if (error.code === "FST_ERR_CTP_BODY_TOO_LARGE")
         return reply.status(413).send({ error: publicError("LIMIT_EXCEEDED") });
       if (
@@ -201,6 +202,70 @@ export function registerDeploymentRoutes(
           .send({ error: publicError("INVALID_INPUT") });
       throw error; // Authentication and unexpected errors use the gateway envelope.
     },
+  };
+  /**
+   * Rolling back over records converted since the target needs a decision about the data:
+   * `reverse` (the live release's `down` functions; records written since are kept) or
+   * `snapshot` (the data as it was before the first conversion since the target; everything
+   * written since is lost and must be confirmed). Without one, `reverse` is the default when
+   * every conversion can be reversed, and the request is refused otherwise, saying what to do.
+   */
+  const planRollback = async (
+    workspace: string,
+    appId: string,
+    releaseId: string,
+    wanted: "reverse" | "snapshot" | undefined,
+    confirmed: boolean,
+  ): Promise<{ mode?: "reverse" | "snapshot"; snapshotId?: string }> => {
+    const refuse = (detail: string): never => {
+      throw new DeploymentError("ROLLBACK_INCOMPATIBLE", detail);
+    };
+    const status = await deadline(deps.store.appStatus(workspace, appId), timeout).catch(opaque);
+    if (!status?.activeReleaseId) return {};
+    const [active, target] = await deadline(
+      Promise.all([
+        deps.store.release(workspace, appId, status.activeReleaseId),
+        deps.store.release(workspace, appId, releaseId),
+      ]),
+      timeout,
+    ).catch(opaque);
+    const span = rollbackSpan(active?.registration?.manifest, target?.registration?.manifest);
+    if (!span.length) {
+      if (wanted === "snapshot" && confirmed) return {};
+      return {};
+    }
+    const unreversible = span
+      .filter((item) => !item.reversible)
+      .map((item) => item.entity)
+      .join(",");
+    const mode = wanted ?? (unreversible ? "snapshot" : "reverse");
+    if (mode === "reverse") {
+      if (unreversible)
+        return refuse(
+          `These entities have conversions without a reverse (down): ${unreversible}. Roll back with the snapshot option instead; it discards data written since the deploy.`,
+        );
+      return { mode };
+    }
+    if (!confirmed)
+      return refuse(
+        "Rolling back by snapshot discards all data written since the snapshot was taken (right before the first conversion after the target). Confirm to proceed.",
+      );
+    const history = await deadline(
+      deps.store.releaseHistory(workspace, appId, RELEASE_HISTORY_LIMIT),
+      timeout,
+    ).catch(opaque);
+    const first = history
+      .filter(
+        (release) =>
+          release.snapshotId !== undefined &&
+          release.appVersion !== undefined &&
+          target?.appVersion !== undefined &&
+          release.appVersion > target.appVersion,
+      )
+      .sort((a, b) => a.appVersion! - b.appVersion!)[0];
+    if (!first?.snapshotId)
+      return refuse("No snapshot of the data from before the conversion exists (or it expired).");
+    return { mode, snapshotId: first.snapshotId };
   };
   const deploymentIdOf = (request: FastifyRequest) => {
     const id = (request.params as { deployment: string }).deployment;
@@ -305,6 +370,7 @@ export function registerDeploymentRoutes(
           ...(release.rollbackOf ? { rollbackOf: release.rollbackOf } : {}),
           ...(restored !== undefined ? { restoredVersion: restored } : {}),
           ...(release.retainUntil ? { rollbackUntil: release.retainUntil } : {}),
+          ...(release.snapshotId ? { snapshot: true } : {}),
         };
       }),
     );
@@ -367,9 +433,16 @@ export function registerDeploymentRoutes(
       parsed.data.appId !== scope.appId
     )
       throw new DeploymentError("INVALID_INPUT");
-    const { releaseId, expectedGeneration } = parsed.data;
-    const result = await audited(request, reply, scope, "app.rollback", () =>
-      deadline(
+    const { releaseId, expectedGeneration, mode, confirmDataLoss } = parsed.data;
+    const result = await audited(request, reply, scope, "app.rollback", async () => {
+      const data = await planRollback(
+        scope.workspace,
+        scope.appId,
+        releaseId,
+        mode,
+        confirmDataLoss === true,
+      );
+      return deadline(
         deps.store.submitRollback(
           {
             workspaceId: scope.workspace,
@@ -378,6 +451,8 @@ export function registerDeploymentRoutes(
             expectedGeneration,
             actorId: scope.principal.actorId,
             now: deps.clock.now(),
+            ...(data.mode ? { mode: data.mode } : {}),
+            ...(data.snapshotId ? { snapshotId: data.snapshotId } : {}),
           },
           wake,
         ),
@@ -385,8 +460,8 @@ export function registerDeploymentRoutes(
       ).catch((error: unknown) => {
         if (error instanceof ConflictError) throw new DeploymentError("DEPENDENCY_UNAVAILABLE");
         return opaque(error);
-      }),
-    );
+      });
+    });
     await recover(scope.workspace);
     return reply.status(result.replay ? 200 : 202).send(deploymentStatus(result.record));
   });
