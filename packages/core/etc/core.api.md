@@ -118,6 +118,10 @@ export const appManifestSchema: z.ZodObject<{
         description: z.ZodOptional<z.ZodString>;
         schema: z.ZodRecord<z.ZodString, z.ZodUnknown>;
         indexes: z.ZodArray<z.ZodString>;
+        conversions: z.ZodOptional<z.ZodArray<z.ZodObject<{
+            id: z.ZodString;
+            reversible: z.ZodBoolean;
+        }, z.core.$strict>>>;
         defaultSort: z.ZodOptional<z.ZodObject<{
             field: z.ZodString;
             direction: z.ZodEnum<{
@@ -311,6 +315,9 @@ export interface DeadLetterRow {
 }
 
 // @public
+export type ConversionRecord = Readonly<Record<string, unknown>>;
+
+// @public
 export function definePlugin<const TId extends string, const TEntities extends Readonly<Record<string, EntityDefinition>>, const TExtension extends PluginExtension>(plugin: TypedPluginBase<TId, TEntities>, extend: (helpers: PluginDefinitionHelpers<TEntities>) => TExtension): EmbodyPlugin & TypedPluginBase<TId, TEntities> & Omit<TExtension, "hooks">;
 
 // @public (undocumented)
@@ -411,8 +418,18 @@ export interface EntityBulkUpdate<TData> {
     readonly id: string;
 }
 
+// @public
+export interface EntityConversion {
+    // (undocumented)
+    readonly down?: (data: ConversionRecord) => ConversionRecord | Promise<ConversionRecord>;
+    readonly id: string;
+    // (undocumented)
+    readonly up: (data: ConversionRecord) => ConversionRecord | Promise<ConversionRecord>;
+}
+
 // @public (undocumented)
 export interface EntityDefinition<TSchema extends z.ZodObject = z.ZodObject> {
+    readonly conversions?: readonly EntityConversion[];
     // (undocumented)
     readonly defaultSort?: {
         readonly field: keyof z.output<TSchema> & string;
@@ -461,6 +478,10 @@ export interface EntityListOptions<TData> {
 
 // @public (undocumented)
 export interface EntityManifest {
+    readonly conversions?: readonly {
+        readonly id: string;
+        readonly reversible: boolean;
+    }[];
     // (undocumented)
     readonly defaultSort?: {
         readonly field: string;
@@ -1051,6 +1072,10 @@ export const registrationRequestSchema: z.ZodObject<{
             description: z.ZodOptional<z.ZodString>;
             schema: z.ZodRecord<z.ZodString, z.ZodUnknown>;
             indexes: z.ZodArray<z.ZodString>;
+            conversions: z.ZodOptional<z.ZodArray<z.ZodObject<{
+                id: z.ZodString;
+                reversible: z.ZodBoolean;
+            }, z.core.$strict>>>;
             defaultSort: z.ZodOptional<z.ZodObject<{
                 field: z.ZodString;
                 direction: z.ZodEnum<{
