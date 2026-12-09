@@ -543,7 +543,11 @@ function finish(
   if (context.output !== "json")
     io.stdout.write(`Deployment ${status.deploymentId} failed: ${code}.\n`);
   io.stderr.write(
-    `${code}: ${status.error?.message ?? ""} ${DEPLOYMENT_HINTS[code] ?? ""}\nThe previous release (if any) keeps serving.\n`,
+    `${code}: ${status.error?.message ?? ""}${status.error?.detail ? ` ${status.error.detail}.` : ""} ${
+      status.error?.detail
+        ? "Declare a conversion on the entity (conversions: [{ id, up, down }]) and deploy again."
+        : (DEPLOYMENT_HINTS[code] ?? "")
+    }\nThe previous release (if any) keeps serving.\n`,
   );
   return EXIT.deploymentFailed;
 }
