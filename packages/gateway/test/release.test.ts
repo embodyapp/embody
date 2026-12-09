@@ -284,6 +284,8 @@ describe("M13.c concurrent promotions and stale workers cannot overwrite the win
     expect(loser.error).toBe("STALE_GENERATION");
     const app = await h.catalog();
     expect(app.generation).toBe(generation + 1);
+    // Two racing deployments never share a version number.
+    expect((await h.store.releaseHistory(WS, APP, 10)).map((r) => r.appVersion)).toEqual([2, 1]);
     expect(app.activeRelease).toBe(winner.releaseId);
     expect(app.registration!.endpoint).toBe(winner.candidate!.endpoint);
     expect(h.candidates.services.has(candidateName(platform.prefix, loser))).toBe(false);

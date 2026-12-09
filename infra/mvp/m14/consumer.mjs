@@ -113,6 +113,22 @@ export async function createProjects({ dir, createBin, registryUrl, names, canar
     if (kind === "v2" || kind === "v3")
       await writeFile(join(target, "src/release.ts"), `export const release = "${kind}";\n`);
     if (kind === "malformed") await rm(join(target, "embody.config.ts"));
+    if (kind === "rename" || kind === "convert" || kind === "convert-nodown") {
+      // The scaffold's card entity, `title` renamed to `name`: refused without a conversion.
+      const file = join(target, "embody.config.ts");
+      const source = await readFile(file, "utf8");
+      const before = "entities: { card: { schema: z.object({ title: z.string().min(1) }) } },";
+      if (!source.includes(before)) throw new Error("scaffold entity declaration changed");
+      const down = "down: ({ name, ...rest }) => ({ ...rest, title: name }), ";
+      const conversions = `, conversions: [{ id: "title-to-name", up: ({ title, ...rest }) => ({ ...rest, name: title }), ${kind === "convert" ? down : ""}}]`;
+      await writeFile(
+        file,
+        source.replace(
+          before,
+          `entities: { card: { schema: z.object({ name: z.string().min(1) })${kind === "rename" ? "" : conversions} } },`,
+        ),
+      );
+    }
     if (kind === "broken") {
       const pkg = JSON.parse(await readFile(join(target, "package.json"), "utf8"));
       pkg.scripts.build = "node -e process.exit(3)";
