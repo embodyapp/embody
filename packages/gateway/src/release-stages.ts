@@ -21,7 +21,14 @@ import {
   type DeploymentStore,
   type ReleaseRecord,
 } from "./deployment.js";
-import { conversionRefusal } from "./conversion-policy.js";
+import {
+  CONVERSION_FAILED_REASON,
+  conversionPurgePrefix,
+  conversionRefusal,
+  conversionRunId,
+  pendingConversions,
+  rollbackSpan,
+} from "./conversion-policy.js";
 import { wakeUrl } from "./wake-forwarder.js";
 import type {
   CandidateSweeper,
@@ -268,6 +275,37 @@ export interface AppDatabase {
   applyNextMigration(names: AppResourceNames, target: number): Promise<"applied" | "current">;
   /** `embody_active_workflow_versions()`: versions with running or retryable instances. */
   activeWorkflowVersions(names: AppResourceNames): Promise<readonly WorkflowVersionInUse[]>;
+  /**
+   * A consistent copy of every data table of this app's database (never the shared instance),
+   * kept beside it. Idempotent per `snapshotId`: an existing snapshot is left as it is.
+   */
+  snapshot(names: AppResourceNames, snapshotId: string, now: Date): Promise<void>;
+  /**
+   * Puts the app's data back as the snapshot has it, atomically (everything written since is
+   * lost). `missing` when the snapshot is gone.
+   */
+  restoreSnapshot(names: AppResourceNames, snapshotId: string): Promise<"restored" | "missing">;
+  /** Drops this app's snapshots taken before `before`; returns how many. */
+  pruneSnapshots(names: AppResourceNames, before: Date): Promise<number>;
+}
+/** The snapshot a deployment takes before converting stored records. */
+export const snapshotIdFor = (deploymentId: string): string => `snap_${deploymentId}`;
+/** Snapshots are kept as long as the releases they belong to can be rolled back to. */
+export const SNAPSHOT_RETENTION_DAYS = 30;
+/**
+ * Sends one request to a candidate's platform-only conversion endpoint (the author's `up`/`down`
+ * functions run in the candidate, not in the controller). Throws when the candidate cannot be
+ * reached; a conversion function that failed is a reply, never an exception.
+ */
+export interface ConversionDriver {
+  send(
+    endpoint: string,
+    request: Readonly<Record<string, unknown>>,
+    signal: AbortSignal,
+  ): Promise<
+    | { readonly ok: true; readonly result: unknown }
+    | { readonly ok: false; readonly code: "CONVERSION_FAILED" }
+  >;
 }
 /** Readiness of a candidate: its `/health` answers `ready: true` (kernel booted, schema verified). */
 export interface HealthProbe {
@@ -417,6 +455,8 @@ export interface ReleaseStagesOptions {
   readonly identities: AppIdentityProvider;
   readonly database: AppDatabase;
   readonly health: HealthProbe;
+  /** Runs conversions in candidates. Without it a release that needs one is refused. */
+  readonly conversions?: ConversionDriver;
   /** Build outputs (the retained `manifest.json`). */
   readonly outputs: Pick<BuildProvider, "readOutput">;
   readonly store: Pick<DeploymentStore, "appStatus">;
@@ -583,6 +623,12 @@ export class ReleaseStages implements DeploymentStages {
         { name: "GATEWAY_JWT_ISSUER", value: platform.jwtIssuer },
         { name: "GATEWAY_JWKS_URL", value: platform.jwksUrl },
         { name: "DATABASE_URL", secret: { secret: names.databaseSecret, version: "latest" } },
+        ...(this.options.conversions && this.endpoint(name)
+          ? [
+              { name: "EMBODY_CONVERT_AUDIENCE", value: this.endpoint(name)! },
+              { name: "EMBODY_CONVERT_INVOKER_EMAIL", value: platform.controllerServiceAccount },
+            ]
+          : []),
         ...(wake
           ? [
               { name: "EMBODY_HOSTED_PROFILE", value: "durable" },
@@ -623,7 +669,179 @@ export class ReleaseStages implements DeploymentStages {
       ? null
       : conversionRefusal(context.active?.registration?.manifest, registration.manifest);
     if (unconverted) return fail(unconverted, "CHECK_FAILED");
+    if (rollback) {
+      // Rolling back over converted records: the *live* release's code holds the `down`
+      // functions, so the reverse conversion is staged in the live release's own candidate.
+      if (context.deployment.rollbackMode !== "reverse") return { ok: true };
+      return this.stageConversions(
+        context,
+        rollbackSpan(
+          context.active?.registration?.manifest,
+          context.rollback?.registration?.manifest,
+        ),
+        "down",
+        context.active?.candidate?.endpoint,
+      );
+    }
+    return this.stageConversions(
+      context,
+      pendingConversions(context.active?.registration?.manifest, registration.manifest),
+      "up",
+      context.deployment.candidate?.endpoint,
+    );
+  }
+
+  /**
+   * Converts stored records into the new shape while the live release keeps serving: stages
+   * converted copies in the candidate, a time-boxed batch per call, until every record is staged
+   * and nothing is left to catch up. Live data is not touched here.
+   */
+  private async stageConversions(
+    context: DeploymentStageContext,
+    pendingList: readonly { entity: string; conversions: readonly string[] }[],
+    direction: "up" | "down",
+    endpoint: string | undefined,
+  ): Promise<StageResult> {
+    if (!pendingList.length) return { ok: true };
+    const driver = this.options.conversions;
+    const code = direction === "down" ? "ROLLBACK_INCOMPATIBLE" : "CHECK_FAILED";
+    if (!driver || !endpoint) return fail("CONVERSIONS_UNAVAILABLE", code);
+    for (const item of pendingList) {
+      const reply = await driver
+        .send(
+          endpoint,
+          {
+            op: "stage",
+            runId: conversionRunId(context.deployment.deploymentId, item.entity, direction),
+            entity: item.entity,
+            direction,
+            conversions: item.conversions,
+            deadlineMs: 15_000,
+          },
+          context.signal,
+        )
+        .catch(() => undefined);
+      if (!reply) return pending("CONVERSION_UNREACHABLE");
+      if (!reply.ok) return fail(`${CONVERSION_FAILED_REASON}${item.entity}`, code);
+      const progress = reply.result as { state?: unknown; staged?: unknown };
+      if (progress.state !== "ready" || progress.staged !== 0) return pending("CONVERTING");
+    }
     return { ok: true };
+  }
+
+  /**
+   * The last step before the promotion transaction when records are being converted: catches up
+   * with writes since staging and replaces the stored data, per entity, atomically. Refused if
+   * the app moved on (so nothing is converted for a promotion that cannot happen).
+   */
+  private async applyConversions(
+    context: DeploymentStageContext,
+    pendingList: readonly { entity: string; conversions: readonly string[] }[],
+    direction: "up" | "down",
+    endpoint: string | undefined,
+  ): Promise<{ readonly stop?: PromoteResult; readonly snapshotId?: string }> {
+    if (!pendingList.length) return {};
+    const driver = this.options.conversions;
+    const code = direction === "down" ? "ROLLBACK_INCOMPATIBLE" : "CHECK_FAILED";
+    const retry = (reason: string): PromoteResult => ({ ok: false, retryable: true, reason });
+    const stop = (result: PromoteResult) => ({ stop: result });
+    if (!driver || !endpoint)
+      return stop({
+        ok: false,
+        retryable: false,
+        reason: "CONVERSIONS_UNAVAILABLE",
+        code,
+      });
+    const app = await this.options.store.appStatus(
+      context.deployment.workspaceId,
+      context.deployment.appId,
+    );
+    if (!app || app.generation !== context.deployment.expectedGeneration)
+      return stop({
+        ok: false,
+        retryable: false,
+        reason: "STALE_GENERATION",
+        code: "STALE_GENERATION",
+      });
+    // The data as it is right before the first conversion is applied: rollback option B.
+    const names = this.names(context.deployment);
+    const snapshotId = snapshotIdFor(context.deployment.deploymentId);
+    const now = new Date();
+    await this.options.database.snapshot(names, snapshotId, now);
+    await this.options.database
+      .pruneSnapshots(names, new Date(now.getTime() - SNAPSHOT_RETENTION_DAYS * 86_400_000))
+      .catch(() => undefined);
+    for (const item of pendingList) {
+      const body = {
+        runId: conversionRunId(context.deployment.deploymentId, item.entity, direction),
+        entity: item.entity,
+        direction,
+        conversions: item.conversions,
+      };
+      const failed: PromoteResult = {
+        ok: false,
+        retryable: false,
+        reason: `${CONVERSION_FAILED_REASON}${item.entity}`,
+        code,
+      };
+      const refreshed = await driver
+        .send(endpoint, { ...body, op: "stage", deadlineMs: 10_000 }, context.signal)
+        .catch(() => undefined);
+      if (!refreshed) return stop(retry("CONVERSION_UNREACHABLE"));
+      if (!refreshed.ok) return stop(failed);
+      const applied = await driver
+        .send(endpoint, { ...body, op: "apply" }, context.signal)
+        .catch(() => undefined);
+      if (!applied) return stop(retry("CONVERSION_UNREACHABLE"));
+      if (!applied.ok) return stop(failed);
+      if ((applied.result as { applied?: unknown }).applied !== true)
+        return stop(retry("CONVERSION_CATCH_UP"));
+      await driver
+        .send(endpoint, { ...body, op: "discard" }, context.signal)
+        .catch(() => undefined);
+    }
+    return { snapshotId };
+  }
+
+  /**
+   * Rollback over converted records, right before the promotion: option A converts them back
+   * with the live release's `down` functions; option B restores the snapshot taken before the
+   * first conversion (everything written since is lost; the request had to confirm that).
+   */
+  private async rollbackData(
+    context: DeploymentStageContext,
+  ): Promise<{ readonly stop?: PromoteResult; readonly snapshotId?: string }> {
+    const { deployment } = context;
+    if (deployment.rollbackMode === "reverse")
+      return this.applyConversions(
+        context,
+        rollbackSpan(
+          context.active?.registration?.manifest,
+          context.rollback?.registration?.manifest,
+        ),
+        "down",
+        context.active?.candidate?.endpoint,
+      );
+    if (deployment.rollbackMode !== "snapshot") return {};
+    const refuse = (reason: string): { stop: PromoteResult } => ({
+      stop: { ok: false, retryable: false, reason, code: "ROLLBACK_INCOMPATIBLE" },
+    });
+    if (!deployment.rollbackSnapshotId) return refuse("SNAPSHOT_MISSING");
+    const app = await this.options.store.appStatus(deployment.workspaceId, deployment.appId);
+    if (!app || app.generation !== deployment.expectedGeneration)
+      return {
+        stop: {
+          ok: false,
+          retryable: false,
+          reason: "STALE_GENERATION",
+          code: "STALE_GENERATION",
+        },
+      };
+    const restored = await this.options.database.restoreSnapshot(
+      this.names(deployment),
+      deployment.rollbackSnapshotId,
+    );
+    return restored === "restored" ? {} : refuse("SNAPSHOT_MISSING");
   }
 
   /**
@@ -661,7 +879,20 @@ export class ReleaseStages implements DeploymentStages {
         reason: refusal,
         code: rollback ? "ROLLBACK_INCOMPATIBLE" : "CHECK_FAILED",
       };
-    return { ok: true, registration };
+    const converted = rollback
+      ? await this.rollbackData(context)
+      : await this.applyConversions(
+          context,
+          pendingConversions(context.active?.registration?.manifest, registration.manifest),
+          "up",
+          context.deployment.candidate?.endpoint,
+        );
+    if (converted.stop) return converted.stop;
+    return {
+      ok: true,
+      registration,
+      ...(converted.snapshotId ? { snapshotId: converted.snapshotId } : {}),
+    };
   }
 
   private async registration(context: DeploymentStageContext): Promise<Registration | string> {
@@ -700,7 +931,18 @@ export class ReleaseStages implements DeploymentStages {
     const name = candidateName(this.options.platform.prefix, record);
     const signal = AbortSignal.timeout(15_000);
     const state = await this.options.candidates.get(name, signal);
-    if (state && this.owned(state, record)) await this.options.candidates.remove(name, signal);
+    if (state && this.owned(state, record)) {
+      // Staged conversion copies of a deployment that never promoted go with it (best effort).
+      if (this.options.conversions && record.candidate)
+        await this.options.conversions
+          .send(
+            record.candidate.endpoint,
+            { op: "purge", prefix: conversionPurgePrefix(record.deploymentId) },
+            signal,
+          )
+          .catch(() => undefined);
+      await this.options.candidates.remove(name, signal);
+    }
   }
 }
 

@@ -47,6 +47,8 @@ import {
   type WakeQueue,
 } from "./durable.js";
 import { authenticateTask } from "./tasks.js";
+import { createConversionRunner } from "./conversion.js";
+export { createConversionRunner, type ConversionReply } from "./conversion.js";
 import {
   DeliveryWorker,
   DirectEventTransport,
@@ -126,6 +128,14 @@ export interface HostOptions {
     readonly recover: (orgId: string) => Promise<unknown>;
   };
   readonly presentation?: HostPresentation;
+  /**
+   * Hosted only: the platform-only conversion endpoint. The verifier accepts the deployment
+   * controller's token, never a gateway principal token.
+   */
+  readonly conversion?: {
+    readonly verifier: PlatformInvokerVerifier;
+    readonly run: (body: unknown) => Promise<unknown>;
+  };
   /** Enables authenticated direct event reception. The shared secret is per producer deployment. */
   readonly eventDelivery?: {
     readonly storage: StorageConnection;
@@ -463,6 +473,13 @@ export function createHost(options: HostOptions): EmbodyHost {
       );
       return { accepted: true };
     });
+  const conversion = options.conversion;
+  if (conversion !== undefined)
+    app.post("/_embody/convert", async (request) => {
+      await authenticateTask(request.headers, conversion.verifier);
+      if (!accepting || options.kernel.state !== "ready") throw new UnavailableError();
+      return conversion.run(request.body);
+    });
   if (durable !== undefined)
     app.post("/_embody/drain", async (request, reply) => {
       // Only the queue's platform invoker token is accepted here; gateway principal tokens
@@ -673,6 +690,9 @@ const appEnvironmentSchema = z.object({
   EMBODY_DRAIN_URL: z.url().optional(),
   EMBODY_DRAIN_AUDIENCE: z.url().optional(),
   EMBODY_DRAIN_INVOKER_EMAIL: z.email().optional(),
+  /** Hosted: the deployment controller's token audience (this app's URL) and identity. */
+  EMBODY_CONVERT_AUDIENCE: z.url().optional(),
+  EMBODY_CONVERT_INVOKER_EMAIL: z.email().optional(),
   EMBODY_WORKSPACE_ID: z
     .string()
     .regex(/^ws_[a-z0-9]{8,64}$/)
@@ -894,6 +914,7 @@ export async function createAppHost(
         invokerEmail: environment.EMBODY_DRAIN_INVOKER_EMAIL!,
       }))
     : undefined;
+  const postgres = storage instanceof PostgresStorage ? storage : undefined;
   if (storage !== undefined && wakeQueue !== undefined)
     storage = wakingStorage(storage, { appId: definition.appId, queue: wakeQueue });
   if (storage === undefined) {
@@ -994,6 +1015,25 @@ export async function createAppHost(
             recover: (orgId: string) => drain.recover(orgId),
           },
         }),
+    ...(hosted &&
+    postgres !== undefined &&
+    environment.EMBODY_WORKSPACE_ID !== undefined &&
+    environment.EMBODY_CONVERT_AUDIENCE !== undefined &&
+    environment.EMBODY_CONVERT_INVOKER_EMAIL !== undefined
+      ? {
+          conversion: {
+            verifier: platformInvokerVerifier({
+              audience: environment.EMBODY_CONVERT_AUDIENCE,
+              invokerEmail: environment.EMBODY_CONVERT_INVOKER_EMAIL,
+            }),
+            run: createConversionRunner({
+              plugins: definition.plugins,
+              storage: postgres,
+              orgId: environment.EMBODY_WORKSPACE_ID,
+            }),
+          },
+        }
+      : {}),
     requestTimeoutMs: hosted ? 60_000 : 30_000,
     ...(definition.genui === undefined ? {} : { presentation }),
     ...(environment.EMBODY_EVENT_SECRET
