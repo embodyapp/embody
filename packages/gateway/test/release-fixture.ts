@@ -26,6 +26,7 @@ import {
   type DeploymentTaskBody,
   type MigrationPolicyEntry,
   type PostgresGatewayStore,
+  type ConversionDriver,
   type ReleasePlatform,
   type SimulatedBuildResult,
 } from "../src/index.js";
@@ -175,6 +176,8 @@ export async function releaseHarness(
     /** Defaults to a memory store; the PostgreSQL suite passes a real one. */
     store?: MemoryGatewayStore | PostgresGatewayStore;
     workspaceId?: string;
+    /** Runs conversions in candidates; absent means the app cannot convert records. */
+    conversions?: ConversionDriver;
   } = {},
 ) {
   const clock = new TestClock();
@@ -222,6 +225,7 @@ export async function releaseHarness(
     outputs: provider,
     store,
     migrations: policy,
+    ...(options.conversions ? { conversions: options.conversions } : {}),
   });
   const sweep = new CandidateSweep({ prefix: platform.prefix, candidates, store });
   const queue = new MemoryTaskQueue<DeploymentTaskBody>();

@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { Client } from "pg";
 import {
   migrationRefusal,
@@ -48,6 +49,12 @@ const ident = (name: string): string => {
   return `"${name}"`;
 };
 const PASSWORD = /^[A-Za-z0-9_-]{24,128}$/;
+const SNAPSHOT_MARK = "embody-snapshot:";
+/** A column name of a framework table (never customer input), quoted. */
+const ident2 = (name: string): string => {
+  if (!/^[a-z_][a-z0-9_]{0,62}$/.test(name)) throw new TypeError("Unsafe SQL identifier");
+  return `"${name}"`;
+};
 const MARKER = "embody-secret-version:";
 
 export class PostgresAppDatabase implements AppDatabase {
@@ -293,6 +300,152 @@ export class PostgresAppDatabase implements AppDatabase {
         version: row.workflow_version,
         instances: Number(row.running_instances),
       }));
+    });
+  }
+
+  private snapshotSchema(snapshotId: string): string {
+    if (!/^snap_[A-Za-z0-9_-]{1,100}$/.test(snapshotId)) throw new TypeError("Invalid snapshot ID");
+    return ident(
+      `embody_snap_${createHash("sha256").update(snapshotId).digest("hex").slice(0, 24)}`,
+    );
+  }
+  private async dataTables(client: Client, schema: string): Promise<string[]> {
+    return (
+      await client.query<{ tablename: string }>(
+        "SELECT tablename FROM pg_tables WHERE schemaname = $1 AND tablename <> 'embody_schema_migrations' ORDER BY tablename",
+        [schema],
+      )
+    ).rows.map((row) => row.tablename);
+  }
+
+  /**
+   * A consistent (repeatable-read) copy of every data table of this app's database into a
+   * snapshot schema of the same database, in one transaction as the owner: it never touches the
+   * shared instance or another app, and writers are not blocked while it runs. The schema
+   * carries its time, so retention needs no table of its own. Existing snapshots are kept.
+   */
+  public async snapshot(names: AppResourceNames, snapshotId: string, now: Date): Promise<void> {
+    const schema = this.snapshotSchema(snapshotId);
+    await this.connect(names.database, async (client) => {
+      await client.query("BEGIN ISOLATION LEVEL REPEATABLE READ");
+      try {
+        await client.query(`SET LOCAL ROLE ${ident(names.ownerRole)}`);
+        await client.query(`SET LOCAL lock_timeout = ${Number(this.lockTimeoutMs)}`);
+        await client.query("SET LOCAL statement_timeout = '600s'");
+        await client.query("SELECT pg_advisory_xact_lock(hashtext($1))", [names.database]);
+        const exists = await client.query("SELECT 1 FROM pg_namespace WHERE nspname = $1", [
+          schema.slice(1, -1),
+        ]);
+        if (exists.rowCount) {
+          await client.query("COMMIT");
+          return;
+        }
+        await client.query(`CREATE SCHEMA ${schema}`);
+        for (const table of await this.dataTables(client, "public")) {
+          await client.query(
+            `CREATE TABLE ${schema}.${ident(table)} (LIKE public.${ident(table)} INCLUDING DEFAULTS)`,
+          );
+          await client.query(
+            `INSERT INTO ${schema}.${ident(table)} SELECT * FROM public.${ident(table)}`,
+          );
+        }
+        // COMMENT takes no parameters; an ISO timestamp holds nothing but digits and `-:.TZ`.
+        await client.query(`COMMENT ON SCHEMA ${schema} IS '${SNAPSHOT_MARK}${now.toISOString()}'`);
+        await client.query("COMMIT");
+      } catch (error) {
+        await client.query("ROLLBACK").catch(() => undefined);
+        throw error;
+      }
+    });
+  }
+
+  /**
+   * Replaces the contents of every table the snapshot holds, in one transaction under exclusive
+   * locks (everything written since is lost): parents first, so foreign keys hold.
+   */
+  public async restoreSnapshot(
+    names: AppResourceNames,
+    snapshotId: string,
+  ): Promise<"restored" | "missing"> {
+    const schema = this.snapshotSchema(snapshotId);
+    return this.connect(names.database, async (client) => {
+      await client.query("BEGIN");
+      try {
+        await client.query(`SET LOCAL ROLE ${ident(names.ownerRole)}`);
+        await client.query(`SET LOCAL lock_timeout = '15s'`);
+        await client.query("SET LOCAL statement_timeout = '600s'");
+        await client.query("SELECT pg_advisory_xact_lock(hashtext($1))", [names.database]);
+        const present = await client.query("SELECT 1 FROM pg_namespace WHERE nspname = $1", [
+          schema.slice(1, -1),
+        ]);
+        if (!present.rowCount) {
+          await client.query("ROLLBACK");
+          return "missing" as const;
+        }
+        const saved = new Set(await this.dataTables(client, schema.slice(1, -1)));
+        const live = (await this.dataTables(client, "public")).filter((table) => saved.has(table));
+        for (const table of live)
+          await client.query(`LOCK TABLE public.${ident(table)} IN ACCESS EXCLUSIVE MODE`);
+        const references = (
+          await client.query<{ child: string; parent: string }>(
+            `SELECT c.relname AS child, p.relname AS parent FROM pg_constraint k
+             JOIN pg_class c ON c.oid = k.conrelid JOIN pg_class p ON p.oid = k.confrelid
+             JOIN pg_namespace n ON n.oid = c.relnamespace
+             WHERE k.contype = 'f' AND n.nspname = 'public'`,
+          )
+        ).rows;
+        const ordered: string[] = [];
+        const placed = new Set<string>();
+        while (ordered.length < live.length) {
+          const next = live.find(
+            (table) =>
+              !placed.has(table) &&
+              references
+                .filter((r) => r.child === table && r.parent !== table && saved.has(r.parent))
+                .every((r) => placed.has(r.parent)),
+          );
+          if (!next) throw new Error("Snapshot tables have a foreign key cycle");
+          ordered.push(next);
+          placed.add(next);
+        }
+        await client.query(`TRUNCATE ${live.map((table) => `public.${ident(table)}`).join(", ")}`);
+        for (const table of ordered) {
+          const columns = (
+            await client.query<{ column_name: string }>(
+              "SELECT column_name FROM information_schema.columns WHERE table_schema = $1 AND table_name = $2 ORDER BY ordinal_position",
+              [schema.slice(1, -1), table],
+            )
+          ).rows
+            .map((row) => ident2(row.column_name))
+            .join(", ");
+          await client.query(
+            `INSERT INTO public.${ident(table)} (${columns}) SELECT ${columns} FROM ${schema}.${ident(table)}`,
+          );
+        }
+        await client.query("COMMIT");
+        return "restored" as const;
+      } catch (error) {
+        await client.query("ROLLBACK").catch(() => undefined);
+        throw error;
+      }
+    });
+  }
+
+  public async pruneSnapshots(names: AppResourceNames, before: Date): Promise<number> {
+    return this.connect(names.database, async (client) => {
+      await client.query(`SET ROLE ${ident(names.ownerRole)}`);
+      const old = (
+        await client.query<{ nspname: string; comment: string }>(
+          `SELECT n.nspname, obj_description(n.oid, 'pg_namespace') AS comment FROM pg_namespace n
+           WHERE starts_with(n.nspname, 'embody_snap_')`,
+        )
+      ).rows.filter(
+        (row) =>
+          row.comment?.startsWith(SNAPSHOT_MARK) &&
+          Date.parse(row.comment.slice(SNAPSHOT_MARK.length)) < before.getTime(),
+      );
+      for (const row of old) await client.query(`DROP SCHEMA ${ident(row.nspname)} CASCADE`);
+      return old.length;
     });
   }
 

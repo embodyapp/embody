@@ -290,11 +290,13 @@ function rejection(
           EXIT.remote,
           "A different submission already uses this deployment key (the upload changed). Deploy again with --retry to submit a new deployment.",
         );
-      if (code === "ROLLBACK_INCOMPATIBLE")
+      if (code === "ROLLBACK_INCOMPATIBLE") {
+        const detail = (reply.json as { error?: { detail?: unknown } } | undefined)?.error?.detail;
         return new Failure(
           EXIT.remote,
-          `ROLLBACK_INCOMPATIBLE: ${DEPLOYMENT_HINTS["ROLLBACK_INCOMPATIBLE"]}`,
+          `ROLLBACK_INCOMPATIBLE: ${DEPLOYMENT_HINTS["ROLLBACK_INCOMPATIBLE"]}${typeof detail === "string" ? ` ${detail}` : ""}`,
         );
+      }
       if (code === "STALE_GENERATION")
         return new Failure(
           EXIT.remote,
@@ -377,7 +379,7 @@ export const USAGE = [
   "  embody deploy [dir] --app <name|app_id> [--workspace <ws>] [--no-wait] [--wait-timeout <s>] [--retry]",
   "  embody deployments status <dep_id> --app <name|app_id> [--wait] [--wait-timeout <s>]",
   "  embody deployments cancel <dep_id> --app <name|app_id>",
-  "  embody rollback <name|app_id> <version|rel_id> [--no-wait] [--wait-timeout <s>]",
+  "  embody rollback <name|app_id> <version|rel_id> [--reverse | --snapshot --confirm-data-loss] [--no-wait] [--wait-timeout <s>]",
   "  embody apps status [name|app_id]",
   "  embody apps releases <name|app_id>",
   "  embody mcp setup [--app <name>] [--write <file>]",
@@ -645,7 +647,20 @@ async function deploy(args: readonly string[], context: ManageContext): Promise<
  * (fresh candidate and checks), followed like a deploy. A retry at the same generation replays it.
  */
 async function rollback(args: readonly string[], context: ManageContext): Promise<number> {
-  const options = parse(args, ["workspace", "wait-timeout"], ["no-wait"]);
+  const options = parse(
+    args,
+    ["workspace", "wait-timeout"],
+    ["no-wait", "reverse", "snapshot", "confirm-data-loss"],
+  );
+  if (options.flags.has("reverse") && options.flags.has("snapshot"))
+    throw new Failure(EXIT.usage, "Choose either --reverse or --snapshot.");
+  if (options.flags.has("confirm-data-loss") && !options.flags.has("snapshot"))
+    throw new Failure(EXIT.usage, "--confirm-data-loss applies only to --snapshot.");
+  const mode = options.flags.has("snapshot")
+    ? "snapshot"
+    : options.flags.has("reverse")
+      ? "reverse"
+      : undefined;
   const [appRef, ref] = options.positionals;
   const wanted = /^v?([1-9][0-9]{0,8})$/.exec(ref ?? "")?.[1];
   if (options.positionals.length !== 2 || !ref || (!wanted && !/^rel_[a-z0-9]{8,64}$/.test(ref)))
@@ -657,10 +672,28 @@ async function rollback(args: readonly string[], context: ManageContext): Promis
   const client = api(context, options.values["workspace"]);
   const app = await resolveApp(client, appRef);
   let releaseId = ref;
-  if (wanted) {
-    const found = (await listReleases(client, app)).find(
-      (release) => release.appVersion === Number(wanted),
+  const history = wanted || mode === "snapshot" ? await listReleases(client, app) : [];
+  const target = wanted
+    ? history.find((release) => release.appVersion === Number(wanted))
+    : history.find((release) => release.releaseId === ref);
+  if (mode === "snapshot" && !options.flags.has("confirm-data-loss")) {
+    // Say exactly what would be lost before anything is sent.
+    const first = history
+      .filter((release) =>
+        release.snapshot && release.appVersion && target?.appVersion
+          ? release.appVersion > target.appVersion
+          : false,
+      )
+      .sort((a, b) => a.appVersion! - b.appVersion!)[0];
+    throw new Failure(
+      EXIT.usage,
+      first
+        ? `Rolling back ${label(app)} by snapshot restores its data as it was just before version ${first.appVersion} was deployed (${first.createdAt}). Everything written since then is lost and cannot be recovered. Run the same command with --confirm-data-loss to proceed.`
+        : `No snapshot of ${label(app)} from before a conversion since this target exists (or it expired), so it cannot be restored. Try \`embody rollback ${ref} --reverse\`.`,
     );
+  }
+  if (wanted) {
+    const found = target;
     if (!found)
       throw new Failure(
         EXIT.notFound,
@@ -675,6 +708,8 @@ async function rollback(args: readonly string[], context: ManageContext): Promis
     operation: "rollback",
     expectedGeneration: app.generation,
     releaseId,
+    ...(mode ? { mode } : {}),
+    ...(mode === "snapshot" ? { confirmDataLoss: true } : {}),
   });
   if (reply.status !== 200 && reply.status !== 202)
     throw rejection(reply, {
@@ -815,6 +850,7 @@ async function appsReleases(args: readonly string[], context: ManageContext): Pr
       const notes = [
         ...(release.active ? ["active"] : []),
         ...(release.restoredVersion ? [`restored v${release.restoredVersion}`] : []),
+        ...(release.snapshot ? ["snapshot"] : []),
       ];
       context.io.stdout.write(
         `${(release.appVersion ? `v${release.appVersion}` : "-").padEnd(6)} ${release.releaseId}  ${release.createdAt}  ${release.deployedBy ?? "-"}${notes.length ? `  (${notes.join(", ")})` : ""}\n`,
