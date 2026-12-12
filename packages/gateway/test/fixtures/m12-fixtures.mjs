@@ -18,13 +18,13 @@ const sha = (bytes) => `sha256:${createHash("sha256").update(bytes).digest("hex"
 export const pin = (n) => sha(n);
 
 export const recipe = {
-  project: "embody-cloud",
+  project: "example-project",
   region: "us-central1",
-  builderServiceAccount: "embody-builder@embody-cloud.iam.gserviceaccount.com",
-  builderImage: `us-central1-docker.pkg.dev/embody-cloud/platform/builder@${pin("builder")}`,
+  builderServiceAccount: "embody-builder@example-project.iam.gserviceaccount.com",
+  builderImage: `us-central1-docker.pkg.dev/example-project/platform/builder@${pin("builder")}`,
   dockerImage: `gcr.io/cloud-builders/docker@${pin("docker")}`,
   runtimeImage: `docker.io/library/node:24-bookworm-slim@${pin("node")}`,
-  imageRepository: "us-central1-docker.pkg.dev/embody-cloud/builds",
+  imageRepository: "us-central1-docker.pkg.dev/example-project/builds",
   outputBucket: "embody-build-outputs",
   logsBucket: "embody-build-logs",
 };

@@ -240,11 +240,11 @@ an invoice; the invoice check is a separate step after the run.
 
 ## Owner inputs (answered 2026-10-15)
 
-1. The GCP test project ID (MD04 records `embody-cloud`) and region (`us-central1`).
+1. The GCP test project ID (MD04 records `<project>`) and region (`us-central1`).
 2. How credentials are provided: operator ADC on this machine, or a dedicated credential file.
 3. Explicit approval to spend the one-off $25 M09 qualification budget (MD06).
 4. Optionally, the billing account ID if the budget alert should be created by Terraform.
 5. Whether MD09 (isolated build provider and runtime network controls) is decided now or in M11.
 
-Answers: `embody-cloud`, `us-central1`, the operator's gcloud login, $25 approved, no billing
+Answers: `<project>`, `us-central1`, the operator's gcloud login, $25 approved, no billing
 account (no budget alert), MD09 delegated and deferred to M11.

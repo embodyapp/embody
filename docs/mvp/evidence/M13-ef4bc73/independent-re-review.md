@@ -10,7 +10,7 @@
 **Reviewer statement:** a separate session; I wrote none of the M13 code, its fixes or the earlier review.
 - Read-only in my own worktree, plus a scratch copy at `/tmp/m13rereview3/scratch` made with `git archive 290a056`.
 - One disposable fixture, Compose project `embody-m13-rereview2` on port 55781, created fresh and torn down with `down --volumes --remove-orphans`.
-- Read-only cloud access: Cloud Logging and audit logs in `embody-cloud`. The resources of run 8 (`embody-test-m13`) and any others were not touched.
+- Read-only cloud access: Cloud Logging and audit logs in `<project>`. The resources of run 8 (`embody-test-m13`) and any others were not touched.
 - No repository changes; nothing spent.
 
 ## Verdict: **REJECTED**

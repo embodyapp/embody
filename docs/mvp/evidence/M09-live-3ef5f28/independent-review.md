@@ -14,7 +14,7 @@ I found no blocker. Every M09.a–e case is backed by live evidence. I checked t
 - I read IMPLEMENTATION M09, VERIFICATION, STATUS, M09-QUALIFICATION, the live README and `mvp-cloud.json`, Phase 1, and the whole code diff: `qualify.mjs`, `gcp.mjs`, `queue-probe.mjs`, `wake-target.mjs`, `sql.mjs`, `sql-suite.mjs`, `costs.mjs`, `main.tf`, `provider/cloud-tasks.mjs`, the scripts and the tests.
 - Local runs on Node 24.21.0: `pnpm install --frozen-lockfile` passed. `pnpm test:verification` ran 82 tests: 82 passed, 0 failed, 0 skipped. `pnpm verify` completed through build, unit tests, api-extractor and `prettier --check` with no failure. Its storage and host Postgres-gated tests skip as usual; CI covers them.
 - Exact-candidate CI for `308edf8`: [run 39119235616](https://github.com/embodyapp/embody/actions/runs/39119235616), all 9 checks green (quality, postgres-matrix and e2e-artifacts-matrix on Node 22 and 24, terraform).
-- Read-only checks against `embody-cloud`, 2026-10-18:
+- Read-only checks against `<project>`, 2026-10-18:
   - Inventory: no `embody-test-m09` SQL instances, Cloud Run services or jobs, queues, service accounts, secrets or repositories.
   - The project IAM policy has no `m09` or `sqlt` member or condition.
   - Only the retained M05 foundation remains: 4 service accounts, 2 secrets, the image repository and the `embody-test-m05-deployments` queue.
@@ -104,4 +104,4 @@ None.
 
 ## Disclosure
 
-I made no cloud changes. My provider checks were read-only `gcloud … list`, `get-iam-policy` and `logging read` calls against `embody-cloud`. I ran out-of-tree evaluator checks with `node -e` against the candidate modules (zero-gap and isolation inputs); none were saved. No tracked file changed except this review.
+I made no cloud changes. My provider checks were read-only `gcloud … list`, `get-iam-policy` and `logging read` calls against `<project>`. I ran out-of-tree evaluator checks with `node -e` against the candidate modules (zero-gap and isolation inputs); none were saved. No tracked file changed except this review.

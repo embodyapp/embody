@@ -67,9 +67,9 @@ The old interactive comparison state machine (`src/guided-demo.ts`) is removed. 
 
 ## Isolated preview deployment
 
-Previous preview: https://embody-future-of-work.web.app in Firebase project `nimrod-experiments`.
+Previous preview: https://embody-future-of-work.web.app in the owner's Firebase project.
 
-To update the isolated preview after authentication, use:
+To update the isolated preview after authentication, set `EMBODY_LANDING_FIREBASE_PROJECT` to the Firebase project ID and use:
 
 ```sh
 pnpm --filter @app/landing deploy:preview

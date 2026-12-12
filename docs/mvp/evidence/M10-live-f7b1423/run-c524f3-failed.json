@@ -145,7 +145,7 @@
           "removed": ["bucket", "signer"]
         },
         "leftovers": [
-          "serviceAccount:embody-test-m10-sig-c524f3@embody-cloud.iam.gserviceaccount.com"
+          "serviceAccount:embody-test-m10-sig-c524f3@<project>.iam.gserviceaccount.com"
         ],
         "projectIamUnchanged": true
       }

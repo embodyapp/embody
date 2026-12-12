@@ -7,11 +7,11 @@ Date: 2026-10-18, 09:04:43–10:20:38 UTC (suite); baseline 2026-10-15 09:44 –
 Candidate: 3ef5f28fd0cb2a8cd02bed2d0beb6e33be9cc5a0 (CI 9/9 green on PR #47). The report says
   dirty=true: the only uncommitted change was docs/mvp/M09-QUALIFICATION.md (connection-budget
   text, committed afterwards); no code differed.
-Fixture image: us-central1-docker.pkg.dev/embody-cloud/embody-test-m09-images/fixture@sha256:903daf2be99b499a1d6fa049f66d811495e4c374d50a44532c30e6ce76699344
+Fixture image: <registry>/embody-test-m09-images/fixture@sha256:903daf2be99b499a1d6fa049f66d811495e4c374d50a44532c30e6ce76699344
   (built from git archive of 3ef5f28 with Dockerfile.m05, linux/amd64, revision label 3ef5f28)
-IaC: infra/mvp/m09 (Terraform 1.16.5, google 8.6.0), state gs://embody-cloud-tfstate-930896908754/mvp/m09/baseline
+IaC: infra/mvp/m09 (Terraform 1.16.5, google 8.6.0), state gs://<project>-tfstate-<project-number>/mvp/m09/baseline
 Runtime: operator Node 24.21.0; fixture image Node 22; Cloud SQL PostgreSQL 16.15 (db-f1-micro, zonal, 10 GiB HDD)
-Environment: real cloud, project embody-cloud, us-central1, prefix embody-test-m09
+Environment: real cloud, project <project>, us-central1, prefix embody-test-m09
 Credentials: operator gcloud login (EMBODY_MVP_CLOUD_CREDENTIALS=gcloud); no key or ADC file
 Command: pnpm test:mvp:cloud with EMBODY_MVP_CLOUD_PROJECT, EMBODY_MVP_CLOUD_RESOURCE_PREFIX,
   EMBODY_MVP_CLOUD_BUDGET_USD=25, EMBODY_MVP_CLOUD_BUDGET_APPROVED, EMBODY_MVP_CLOUD_CREDENTIALS,
