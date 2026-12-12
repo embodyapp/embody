@@ -1,9 +1,9 @@
 # M12 live qualification: durable deployment controller on real infrastructure
 
-**Result: passed 10/10, zero skips.** Run `f45104` on the clean candidate `5c65312` (`dirty: false`), on 2026-10-20, in project `embody-cloud`, region `us-central1`, with prefix `embody-test-m12`. The owner approved a budget of up to $6 on 2026-10-20. The sanitized results are in [`mvp-cloud-m12.json`](./mvp-cloud-m12.json). Contract and case list: [DEPLOYMENTS](../../DEPLOYMENTS.md#live-suite-test-mvp-cloud-suite-m12-owner-approved-budget-only).
+**Result: passed 10/10, zero skips.** Run `f45104` on the clean candidate `5c65312` (`dirty: false`), on 2026-10-20, in project `<project>`, region `us-central1`, with prefix `embody-test-m12`. The owner approved a budget of up to $6 on 2026-10-20. The sanitized results are in [`mvp-cloud-m12.json`](./mvp-cloud-m12.json). Contract and case list: [DEPLOYMENTS](../../DEPLOYMENTS.md#live-suite-test-mvp-cloud-suite-m12-owner-approved-budget-only).
 
 ```sh
-EMBODY_MVP_CLOUD_SUITES=m12 EMBODY_MVP_CLOUD_PROJECT=embody-cloud \
+EMBODY_MVP_CLOUD_SUITES=m12 EMBODY_MVP_CLOUD_PROJECT=<project> \
 EMBODY_MVP_CLOUD_RESOURCE_PREFIX=embody-test-m12 EMBODY_MVP_CLOUD_BUDGET_USD=6 \
 EMBODY_MVP_CLOUD_BUDGET_APPROVED=true EMBODY_MVP_CLOUD_CREDENTIALS=gcloud \
 EMBODY_CLOUD_SQL_PROXY=<cloud-sql-proxy v2.26.0> caffeinate -i node scripts/test-mvp-cloud.mjs

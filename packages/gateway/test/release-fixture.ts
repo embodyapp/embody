@@ -150,11 +150,11 @@ export function catalogBuild(
 
 export const platform: ReleasePlatform = {
   prefix: "emb",
-  gatewayServiceAccount: "embody-gateway@embody-cloud.iam.gserviceaccount.com",
-  controllerServiceAccount: "embody-controller@embody-cloud.iam.gserviceaccount.com",
+  gatewayServiceAccount: "embody-gateway@example-project.iam.gserviceaccount.com",
+  controllerServiceAccount: "embody-controller@example-project.iam.gserviceaccount.com",
   jwtIssuer: "https://gateway.example.com",
   jwksUrl: "https://gateway.example.com/.well-known/jwks.json",
-  cloudSqlConnection: "embody-cloud:us-central1:embody",
+  cloudSqlConnection: "example-project:us-central1:embody",
   projectNumber: "123456789012",
   region: "us-central1",
   wakeBaseUrl: "https://embody-worker-123456789012.us-central1.run.app",

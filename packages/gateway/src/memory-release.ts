@@ -98,7 +98,7 @@ export class MemoryAppIdentityProvider implements AppIdentityProvider, AppIdenti
   public readonly databaseClients = new Set<string>();
   /** Calls that report `pending` before an account exists (IAM propagation). */
   public pendingAccountCalls = 0;
-  public constructor(private readonly project = "embody-cloud") {}
+  public constructor(private readonly project = "example-project") {}
   public ensureAccount(accountId: string): Promise<{ email: string } | "pending"> {
     if (!this.accounts.has(accountId)) {
       this.accounts.add(accountId);
