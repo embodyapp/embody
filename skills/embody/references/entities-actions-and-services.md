@@ -80,6 +80,46 @@ await harness.client.tracker.issue.delete({ id });
 
 Only index fields used for filtering or sorting. Do not write directly to storage from business handlers.
 
+`listAll({ filter, sort, max })` returns every matching record (default `max` 1000) and throws `ConflictError` rather than truncating. Use it instead of hand-written paging loops.
+
+## Declarative rules
+
+Declare common rules on the entity; they compile to hooks that run before plugin hooks and appear in the manifest and tool descriptions.
+
+```ts
+import { ref, refs } from "@embody/core";
+
+card: {
+  schema: z.object({
+    listId: ref("list"),                                   // must exist in the caller's org
+    blockerIds: refs("card", { onDelete: "nullify" }).default([]),
+    title: z.string().min(1),
+    status: z.enum(["todo", "doing", "done", "canceled"]).default("todo"),
+    cancellationReason: z.string().nullable().default(null),
+  }),
+  concurrency: "revision",        // server-owned revision; generated writes need expectedRevision
+  ordered: { within: "listId" },  // server-owned position; generated card.move
+  archivable: true,               // server-owned archived; generated archive/restore
+  states: {
+    field: "status",
+    transitions: { todo: ["doing", "canceled"], doing: ["todo", "done", "canceled"], done: ["doing"], canceled: ["todo"] },
+    requires: { canceled: ["cancellationReason"] },
+    clears: { todo: ["cancellationReason"] },
+  },
+  policy: { delete: { actorType: "human", role: "owner" }, transition: { done: { actorType: "human" } } },
+},
+comment: {
+  schema: z.object({ cardId: ref("card", { onDelete: "cascade" }), body: z.string().min(1) }),
+  history: { on: "cardId" },      // append-only; server assigns authorId, authorType, sequence
+},
+```
+
+- `ref(to, { onDelete })`: `restrict` (default), `cascade` or `nullify` (nullable field). `to` is `"entity"` or `"plugin.entity"`.
+- Do not declare `revision`, `position`, `archived`, `sequence`, `authorId` or `authorType` yourself when a declaration owns them; compilation fails.
+- Generated `update` omits server-owned fields and the state field (use `transition`), and keeps omitted fields unchanged even when they have defaults. Use plain `.default()`, not `z.preprocess` workarounds.
+- For dependency or hierarchy cycles, call `assertAcyclic({ store, id, field, next })` in a `beforeUpdate` hook.
+- Generated inputs for declared entities: `transition({ id, to, expectedRevision?, data? })`, `move({ id, beforeId, <within>?, expectedRevision? })`, `archive`/`restore({ id, expectedRevision? })`, `list({ ..., includeArchived? })`.
+
 ## Actions
 
 Use custom actions for orchestration or multi-entity business operations:

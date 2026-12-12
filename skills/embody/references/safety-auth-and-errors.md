@@ -30,7 +30,7 @@ Storage operations are tenant-scoped by `orgId`. Use `actorType`, roles, scopes,
 
 ## Typed hooks
 
-The two-argument `definePlugin` builder currently provides typed `beforeUpdate` and `afterUpdate` helpers:
+Prefer [declarative rules](entities-actions-and-services.md#declarative-rules) for references, state machines, revisions, archiving, append-only history and caller policy. For anything else, the two-argument `definePlugin` builder provides typed `beforeCreate`, `afterCreate`, `beforeUpdate`, `afterUpdate`, `beforeDelete` and `afterDelete` helpers:
 
 ```ts
 define.beforeUpdate("invoice", ({ current, patch }, context) => {

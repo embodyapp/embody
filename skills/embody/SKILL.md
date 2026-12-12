@@ -44,7 +44,7 @@ Model each cohesive business domain as a plugin. Use entities for persisted busi
 
 ## Core implementation pattern
 
-Use the two-argument `definePlugin` form for typed actions and typed update hooks:
+Declare rules on entities first (references, state machines, concurrency, ordering, archiving, history, policy); write hooks and actions only for logic declarations cannot express. Use the two-argument `definePlugin` form for typed actions and hooks:
 
 ```typescript
 import { definePlugin, HookVetoError, z } from "@embody/core";
@@ -64,7 +64,11 @@ export const tasksPlugin = definePlugin(
       task: {
         description: "Work assigned to humans and autonomous agents",
         schema: TaskSchema,
-        indexes: ["status"],
+        concurrency: "revision",
+        states: {
+          field: "status",
+          transitions: { todo: ["in_progress", "done"], in_progress: ["todo", "done"], done: ["in_progress"] },
+        },
       },
     },
   },
@@ -109,7 +113,7 @@ export default defineApp({
 });
 ```
 
-Descriptions become guidance for agents, so make them explicit. Add indexes only for fields the application queries. Use `context.entities` instead of direct database writes inside actions.
+Descriptions become guidance for agents, so make them explicit. `states` refuses unlisted moves and generates a `tasks.task.transition` tool; `concurrency` makes generated writes require `expectedRevision`. The hook keeps only the rule declarations cannot express (an agent-specific condition). Add indexes only for fields the application queries; declared state fields and scalar references are indexed automatically. Use `context.entities` instead of direct database writes inside actions.
 
 ## Know which API surface you are using
 
@@ -138,7 +142,8 @@ CLI:                embody ops task update <id>
 ## Mechanical safety
 
 - Put structural constraints and defaults in Zod.
-- Put persisted state-transition invariants in entity lifecycle hooks.
+- Declare references (`ref`, `refs`), `states`, `concurrency`, `ordered`, `archivable`, `history` and `policy` on the entity instead of writing hooks for them. See [entities-actions-and-services.md](references/entities-actions-and-services.md#declarative-rules).
+- Put remaining persisted invariants in entity lifecycle hooks.
 - Throw `HookVetoError` with a specific, actionable reason for a policy veto.
 - Inspect `principal.actorType`, roles, and scopes when policy differs by caller.
 - Use normal authorization scopes to restrict which actions a principal may invoke.

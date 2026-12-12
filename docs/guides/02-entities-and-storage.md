@@ -151,6 +151,79 @@ await context.entities.issue.updateMany([
 
 `getMany` returns records in input order and rejects if an ID is missing. `updateMany` requires at least one unique ID, validates the complete batch before its first mutation, runs normal hooks, and rolls the whole transaction back on failure. Expose a custom action when agents or CLI users need a batch operation.
 
+### `listAll`
+
+`listAll({ filter, sort, max })` reads every matching record in pages of 100. It rejects with a `ConflictError` instead of returning a truncated set when more than `max` (default 1000, at most 10000) records match.
+
+---
+
+## 🧩 Declarative Rules
+
+Most rules apps used to write as hooks can be declared on the entity. Each declaration compiles to ordinary hooks that run **before** plugin hooks, so plugin hooks see validated data. Every key is optional.
+
+```typescript
+import { definePlugin, ref, refs, z } from "@embody/core";
+
+export default definePlugin({
+  id: "tracker",
+  version: "1.0.0",
+  entities: {
+    board: {
+      schema: z.object({ name: z.string().min(1) }),
+      archivable: { locksChildren: true },
+      policy: { delete: { actorType: "human", role: "owner" } },
+    },
+    list: {
+      schema: z.object({ boardId: ref("board", { onDelete: "cascade" }), name: z.string() }),
+      ordered: { within: "boardId" },
+    },
+    card: {
+      schema: z.object({
+        listId: ref("list"),
+        title: z.string().min(1),
+        status: z.enum(["todo", "doing", "done", "canceled"]).default("todo"),
+        cancellationReason: z.string().nullable().default(null),
+        blockerIds: refs("card", { onDelete: "nullify" }).default([]),
+      }),
+      display: { title: "title" },
+      ordered: { within: "listId" },
+      concurrency: "revision",
+      states: {
+        field: "status",
+        transitions: { todo: ["doing", "canceled"], doing: ["todo", "done", "canceled"], done: ["doing"], canceled: ["todo"] },
+        initial: ["todo"],
+        requires: { canceled: ["cancellationReason"] },
+        clears: { todo: ["cancellationReason"] },
+      },
+      policy: { transition: { done: { actorType: "human" } } },
+    },
+    comment: {
+      schema: z.object({ cardId: ref("card", { onDelete: "cascade" }), body: z.string().min(1) }),
+      history: { on: "cardId" },
+    },
+  },
+});
+```
+
+| Declaration | Effect | Generated actions |
+| --- | --- | --- |
+| `ref(to)`, `refs(to)` | Writes are refused unless each referenced record exists in the caller's organization. `to` is `"entity"` (same plugin) or `"plugin.entity"`. `refs` refuses duplicate IDs. `onDelete`: `restrict` (default), `cascade` (`ref` only) or `nullify` (`ref` needs a nullable field; `refs` removes the ID). Scalar references are indexed. | — |
+| `states` | Creation is limited to `initial` states; updates must follow `transitions`; `requires` fields must be non-empty in a state; `clears` fields reset on entering a state. Generated `update` no longer accepts the state field. | `transition({ id, to, data? })` |
+| `concurrency: "revision"` | Adds a server-owned `revision`, incremented on every write, including writes from plugin code. | Generated writes require `expectedRevision` and fail with `ConflictError` when it is stale. |
+| `ordered` | Adds a server-owned `position`. New records go to the end of their group (`within`); lists sort by position. Changing the group field appends the record to the new group. | `move({ id, beforeId, <within>? })`, respacing the group when gaps run out |
+| `archivable` | Adds a server-owned `archived` flag. Generated `list` hides archived records unless `includeArchived` is true. `locksChildren` refuses writes to records that reference an archived record. | `archive({ id })`, `restore({ id })` |
+| `history: { on }` | Append-only: updates and deletes are refused (except deletes cascading from the parent). The server assigns `authorId`, `authorType` and a per-parent `sequence`; lists sort by sequence. | No `update` or `delete` |
+| `policy` | `create`, `update`, `delete` and per-state `transition` rules: `"never"` or `{ actorType?, role? }`. Checked for every write, including writes from plugin code. `delete: "never"` also removes the generated `delete` action. | — |
+| `display` | Presentation hints (`title`, `subtitle`) for generated views. | — |
+
+**Server-owned fields** (`revision`, `position`, `archived`, `sequence`, `authorId`, `authorType`) live in the stored data, so filters and sorts work on them. Generated inputs leave them out, so agents cannot set them; plugin code may set `position` and `archived` directly. An entity that declares one of these names itself fails to compile.
+
+**Defaults and patches.** The generated `update` input strips schema defaults: a field omitted from a patch keeps its stored value. Use plain `.default()`; no `z.preprocess` workaround is needed.
+
+**Rules declarations do not cover** stay in hooks. For dependency or hierarchy graphs, call `assertAcyclic({ store, id, field, next })` from a `beforeUpdate` hook.
+
+The manifest describes every declaration under `entities[target].declarations`, and generated tool descriptions state the rules (allowed transitions, required fields, who may act, revision handling), so agents learn them before their first attempt.
+
 ---
 
 ## 🗄️ Storage Adapters: SQLite vs PostgreSQL

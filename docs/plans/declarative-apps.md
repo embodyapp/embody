@@ -109,7 +109,7 @@ Generated `update` input strips schema defaults: an omitted field in a patch kee
 - `requires`: fields that must be non-empty in a state (CRM's stage rules, Kanban's cancellation reason).
 - `clears`: fields reset when entering a state.
 - `initial`: allowed creation states.
-- Core generates a `<entity>.transition` action with `{ id, to, expectedRevision?, ...requiredFields }`, so agents get one clear tool per state machine instead of a generic update.
+- Core generates a `<entity>.transition` action with `{ id, to, expectedRevision?, data? }`, where `data` carries the fields the target state requires, so agents get one clear tool per state machine instead of a generic update.
 - Conditions beyond field presence stay in hooks.
 
 ### 4.5 Concurrency
@@ -133,7 +133,7 @@ comment: defineEntity({ schema: z.object({ cardId: ref('card'), body: z.string()
 Declarative checks on generated actions:
 
 ```ts
-policy: { delete: 'never' | { actorType?: 'human' | 'agent', role?: string }, update: ..., transition: { to: { won: { role: 'sales-lead' } } } }
+policy: { delete: 'never' | { actorType?: 'human' | 'agent', role?: string }, update: ..., transition: { won: { role: 'sales-lead' } } }
 ```
 
 These compile to the existing policy and veto mechanism, and appear in tool descriptions so agents know the rule before they try.
@@ -240,7 +240,7 @@ Each milestone ends when its exit criteria hold for both reference apps.
 | # | Milestone | Scope | Exit criteria |
 | --- | --- | --- | --- |
 | D1 | API proof | Rewrite Kanban's tracker and the CRM sales plugin against the proposed §4 API in a branch, with the API stubbed over today's hooks | Both rewrites type-check and pass their existing behavior tests; line counts confirm or revise §1.1 |
-| D2 | Declarative entities | §4.1–§4.10 in core | Apps delete `stores()`/`entity()` casts, `defaulted()`, `reference()`, revision checks, status hooks and paging loops |
+| D2 | Declarative entities (**implemented in core**; app migration pending) | §4.1–§4.10 in core | Apps delete `stores()`/`entity()` casts, `defaulted()`, `reference()`, revision checks, status hooks and paging loops |
 | D3 | CLI and conventions | §7 | Apps have no `src/index.ts`, no scripts directory and one Embody dependency |
 | D4 | Reusable plugins | §6 | Kanban's comments, activity and preferences, and CRM's activities, use first-party plugins |
 | D5 | Views | §5 | Kanban board and CRM pipeline are `collection` views; app CSS, UI scripts, bundler scripts and binding code are deleted |
@@ -257,7 +257,7 @@ D2 and D3 are independent and can run in parallel. D5 depends on D2 (states, ord
 
 ## 12. Open questions
 
-1. **Entity envelope or schema fields.** Should `revision`, `position`, `archived` and history fields live in the record envelope (cleaner, invisible to schemas) or as generated schema fields (visible to filters and indexes today)? This affects storage and filtering.
+1. ~~**Entity envelope or schema fields.**~~ **Decided in D2:** server-owned fields (`revision`, `position`, `archived`, `sequence`, `authorId`, `authorType`) are added to the stored data, not the envelope. Filters, sorts and both storage adapters work unchanged; generated inputs omit the fields so agents cannot set them.
 2. **Migration for existing data.** How do existing records gain `position`, `revision` and `sequence` when an app adopts a declaration?
 3. **Cross-plugin references and app boundaries.** `ref('plugin.entity')` works inside one app. References across apps through the gateway are out of scope here; confirm that is acceptable.
 4. **Default views and agents.** Should default views be returned from generated `get` and `list` actions automatically, or only when an app declares views?
