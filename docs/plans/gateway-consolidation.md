@@ -1,6 +1,6 @@
 # Plan: one source for all gateway code (embody repo)
 
-Status: draft for the owner, 2026-12-12. Branch `docs/gateway-consolidation`.
+Status: approved by the owner 2026-12-12 (all decisions taken). Branch `docs/gateway-consolidation`.
 
 This repo is public. This plan names no real cloud identifiers (project, service names, URLs, workspace IDs), and neither should the work it describes. See "Keeping deployment identifiers private".
 
@@ -109,11 +109,11 @@ A small PR to `embody-apps` that applies the identifier rules to the current fil
 
 - **Option 1 (decided 2026-12-12):** the OAuth work lands in `embody-apps` first, then consolidation starts.
 - **Deploy-profile location (decided 2026-12-12):** in `embody` under `apps/gateway/deploy/`, generic. Real identifiers are never committed.
-- **D1 License.** The hosted gateway code is `UNLICENSED` in `embody-apps` and becomes Elastic-2.0 in `embody`, the same as the library. *Recommended: accept.*
-- **D2 Admin's control-plane logic.** Admin's Publish derives app keys, signs records tokens and writes releases. *Recommended: that logic moves into `@embody/gateway` (phase 2.4), while the Admin UI and backend stay in `embody-apps`.*
-- **D3 How `embody-apps` consumes the framework.** *Recommended: keep the `.embody/framework` snapshot for now, but only from `main` commits (phase 5 guard). Switch to npm `@embody/*` releases once GenUI is published.*
-- **D4 One gateway app or two.** *Recommended: one `apps/gateway` with `hosted` and `reference` profiles.*
-- **D5 Make the published identifiers worthless.** At cutover, move to a new GCP project and service names that were never committed. The other options were scrubbing only going forward, or rewriting history in both repos, which breaks every open PR and branch and still leaves forks and caches. *Recommended: scrub (phase 0b) plus new names at cutover. No history rewrite.*
+- **D1 License.** The hosted gateway code is `UNLICENSED` in `embody-apps` and becomes Elastic-2.0 in `embody`, the same as the library. **Decided 2026-12-12 (accepted as recommended):** accept.
+- **D2 Admin's control-plane logic.** Admin's Publish derives app keys, signs records tokens and writes releases. **Decided 2026-12-12 (accepted as recommended):** that logic moves into `@embody/gateway` (phase 2.4), while the Admin UI and backend stay in `embody-apps`.
+- **D3 How `embody-apps` consumes the framework.** **Decided 2026-12-12 (accepted as recommended):** keep the `.embody/framework` snapshot for now, but only from `main` commits (phase 5 guard). Switch to npm `@embody/` releases once GenUI is published.*
+- **D4 One gateway app or two.** **Decided 2026-12-12 (accepted as recommended):** one `apps/gateway` with `hosted` and `reference` profiles.
+- **D5 Make the published identifiers worthless.** At cutover, move to a new GCP project and service names that were never committed. The other options were scrubbing only going forward, or rewriting history in both repos, which breaks every open PR and branch and still leaves forks and caches. **Decided 2026-12-12 (accepted as recommended):** scrub (phase 0b) plus new names at cutover. No history rewrite.
 
 ## Risks
 
