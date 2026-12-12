@@ -19,6 +19,7 @@ import { appRecord, credentialInput, storeConformance } from "./store-conformanc
 import { sourceStoreConformance } from "./source-store-conformance.js";
 import { artifactStoreConformance } from "./artifact-store-conformance.js";
 import { deploymentStoreConformance } from "./deployment-store-conformance.js";
+import { memberStoreConformance } from "./member-store-conformance.js";
 import { createSourceArchive } from "@embody/cloud-contracts";
 import { MemorySourceObjectStore } from "../src/index.js";
 const url = process.env["EMBODY_PLATFORM_URL"];
@@ -38,6 +39,9 @@ describe.skipIf(!url)("platform PostgreSQL (mandatory in test:mvp)", () => {
     Promise.resolve(new PostgresGatewayStore(url!)),
   );
   deploymentStoreConformance("real deployment store", () =>
+    Promise.resolve(new PostgresGatewayStore(url!)),
+  );
+  memberStoreConformance("real workspace member store (P15-07)", () =>
     Promise.resolve(new PostgresGatewayStore(url!)),
   );
   it("M10 admits, verifies and persists source identity across store instances", async () => {
@@ -724,7 +728,8 @@ describe.skipIf(!url)("platform PostgreSQL (mandatory in test:mvp)", () => {
           "SELECT tableowner=current_user AS owned FROM pg_tables WHERE schemaname='public' AND tablename LIKE 'embody_platform_%'",
         )
       ).rows;
-      expect(tables).toHaveLength(9);
+      // P15-07 adds embody_platform_members.
+      expect(tables).toHaveLength(10);
       expect(tables.every((row) => !row.owned)).toBe(true);
       await expect(store.migrate()).rejects.toThrow("maintenance authority");
       await expect(
@@ -740,6 +745,30 @@ describe.skipIf(!url)("platform PostgreSQL (mandatory in test:mvp)", () => {
       ).rejects.toMatchObject({ code: "42501" });
     } finally {
       await store.close();
+      await pool.end();
+    }
+  });
+  it("P15-07 members table: runtime has DML only, subject unique only once linked", async () => {
+    const pool = new Pool({ connectionString: url });
+    try {
+      const privileges = (
+        await pool.query<{ privilege_type: string }>(
+          "SELECT privilege_type FROM information_schema.role_table_grants WHERE grantee=current_user AND table_name='embody_platform_members' ORDER BY privilege_type",
+        )
+      ).rows.map((row) => row.privilege_type);
+      expect(privileges).toEqual(["DELETE", "INSERT", "SELECT", "UPDATE"]);
+      const indexes = (
+        await pool.query<{ indexdef: string }>(
+          "SELECT indexdef FROM pg_indexes WHERE tablename='embody_platform_members'",
+        )
+      ).rows.map((row) => row.indexdef);
+      expect(indexes.some((d) => /UNIQUE.*\(workspace_id, issuer, email\)/.test(d))).toBe(true);
+      expect(
+        indexes.some((d) =>
+          /UNIQUE.*\(workspace_id, issuer, subject\).*WHERE \(subject IS NOT NULL\)/.test(d),
+        ),
+      ).toBe(true);
+    } finally {
       await pool.end();
     }
   });
