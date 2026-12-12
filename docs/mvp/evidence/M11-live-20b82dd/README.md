@@ -3,7 +3,7 @@
 Task / acceptance cases: M11.a, M11.b, M11.c and steps 1–5 ([IMPLEMENTATION](../../IMPLEMENTATION.md#m11--isolated-build-and-immutable-artifact-admission), [contract](../../BUILDS.md)).
 Owner / reviewer: claude / independent review pending.
 Commit: `20b82dd` (clean tree), branch `feat/mvp-m11-build-admission`, [#50](https://github.com/embodyapp/embody/pull/50).
-Environment: project `embody-cloud`, `us-central1`, Cloud Build regional default pool (`e2-standard-2`), resource prefix `embody-test-m11`, operator gcloud login (no key file), Node 24.21.0 on the operator machine, Docker Desktop with `buildx` for the `linux/amd64` recipe image.
+Environment: project `<project>`, `us-central1`, Cloud Build regional default pool (`e2-standard-2`), resource prefix `embody-test-m11`, operator gcloud login (no key file), Node 24.21.0 on the operator machine, Docker Desktop with `buildx` for the `linux/amd64` recipe image.
 Command (names only): `EMBODY_MVP_CLOUD_SUITES=m11 EMBODY_MVP_CLOUD_PROJECT EMBODY_MVP_CLOUD_RESOURCE_PREFIX EMBODY_MVP_CLOUD_BUDGET_USD=5 EMBODY_MVP_CLOUD_BUDGET_APPROVED=true EMBODY_MVP_CLOUD_CREDENTIALS=gcloud caffeinate -i pnpm test:mvp:cloud`.
 Result: **run `eb3f4c` passed 14/14 cases, zero skips**; sanitized report [`mvp-cloud-m11.json`](./mvp-cloud-m11.json) (`releaseGate: false`).
 

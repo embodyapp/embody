@@ -1,6 +1,6 @@
 # M05/M09 foundation spike — 2026-10-11
 
-User authorized `embody-cloud`, aim $0 and one-off maximum $10 USD, then requested Terraform
+User authorized `<project>`, aim $0 and one-off maximum $10 USD, then requested Terraform
 with remote GCS state. Local gcloud login verified project active/billing-enabled and the
 operator's Owner permission. This supersedes the earlier **missing access/budget** blocker;
 no production release or monthly budget approval is implied.
@@ -9,7 +9,7 @@ no production release or monthly budget approval is implied.
 
 - [Terraform](../../../infra/mvp/m05/README.md): Terraform1.16.5, signed/locked Google8.6.0
   provider (Darwin arm64/Linux amd64 checksums). `fmt`, `validate` passed.
-- State bucket `gs://embody-cloud-tfstate-930896908754`, prefix `mvp/m05/foundation`,
+- State bucket `gs://<project>-tfstate-<project-number>`, prefix `mvp/m05/foundation`,
   live object `default.tfstate`. Actual bucket inspection confirms regional us-central1,
   uniform access, enforced public-access prevention, versioning, noncurrent cleanup.
   Bucket is separately bootstrapped/preserved, not deleted by foundation destroy.

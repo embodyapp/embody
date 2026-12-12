@@ -4,7 +4,7 @@
 
 The rest of this page records run 7 (`ed009e`, 8/9) and the history of the runs.
 
-**Run `ed009e`** on clean `ef4bc73` (`dirty: false`), 2026-10-22, project `embody-cloud`, region `us-central1`, resource prefix `embody-test-m13`, release platform prefix `ted009e`, operator gcloud login, Cloud SQL Auth Proxy v2.26.0. Owner-approved budget: $6 cap (2026-10-21). Sanitized results: [`mvp-cloud-m13.json`](./mvp-cloud-m13.json). Contract and case list: [RELEASES](../../RELEASES.md#live-suite-test-mvp-cloud-suite-m13-owner-approved-budget-only).
+**Run `ed009e`** on clean `ef4bc73` (`dirty: false`), 2026-10-22, project `<project>`, region `us-central1`, resource prefix `embody-test-m13`, release platform prefix `ted009e`, operator gcloud login, Cloud SQL Auth Proxy v2.26.0. Owner-approved budget: $6 cap (2026-10-21). Sanitized results: [`mvp-cloud-m13.json`](./mvp-cloud-m13.json). Contract and case list: [RELEASES](../../RELEASES.md#live-suite-test-mvp-cloud-suite-m13-owner-approved-budget-only).
 
 **Result: 8 of the 9 suite cases passed (the JSON `counts` also include the gate entry: passed 9, failed 1); `M13.e.durable-wake` failed one sub-check (`replacedCandidateRemoved`) because of an asynchronous-delete race in the check itself, not in M13 (below).** The suite therefore reports `failed`. The check is fixed on the branch; the confirming run 8 (above) passed 9/9.
 

@@ -1,7 +1,7 @@
 # M05 foundation and app provisioning
 
 This is an early M09 IaC spike, **not** M09/M12/M13 completion or live M05 acceptance.
-User-authorized project: `embody-cloud`; region `us-central1`; target $0, one-off ceiling
+User-authorized project: `<project>`; region `us-central1`; target $0, one-off ceiling
 $10 USD. Billing alerts/this numeric attestation are not hard caps. No production data.
 
 ## Ownership split
@@ -37,14 +37,14 @@ State bucket is bootstrapped BEFORE Terraform and is not destroyed with the foun
 Run using operator `gcloud auth login`; no ADC file or downloadable SA key is needed.
 
 ```sh
-export EMBODY_MVP_CLOUD_PROJECT=embody-cloud
+export EMBODY_MVP_CLOUD_PROJECT=<project>
 export EMBODY_MVP_CLOUD_RESOURCE_PREFIX=embody-test-m05
 export EMBODY_MVP_CLOUD_BUDGET_USD=10
 export EMBODY_MVP_CLOUD_BUDGET_APPROVED=true
 node scripts/bootstrap-m05-state.mjs
 ```
 
-Bucket: `gs://embody-cloud-tfstate-930896908754`, backend prefix `mvp/m05/foundation`.
+Bucket: `gs://<project>-tfstate-<project-number>`, backend prefix `mvp/m05/foundation`.
 Regional STANDARD, uniform bucket access, enforced public-access prevention, versioning,
 30-day noncurrent cleanup retaining at least five newer versions. Soft delete disabled
 for this disposable state bucket to avoid duplicate retention costs. Google-managed
@@ -68,11 +68,11 @@ credentials. `.terraform`, operator vars, state and plans are ignored by Git.
 # Short-lived token in environment only; never backend/provider config arguments or files.
 export GOOGLE_OAUTH_ACCESS_TOKEN="$(gcloud auth print-access-token)"
 terraform -chdir=infra/mvp/m05 init \
-  -backend-config='bucket=embody-cloud-tfstate-930896908754' \
+  -backend-config='bucket=<project>-tfstate-<project-number>' \
   -backend-config='prefix=mvp/m05/foundation'
 terraform -chdir=infra/mvp/m05 validate
 terraform -chdir=infra/mvp/m05 plan \
-  -var='project=embody-cloud' -var='approved_budget_usd=10' -out=/tmp/m05.tfplan
+  -var='project=<project>' -var='approved_budget_usd=10' -out=/tmp/m05.tfplan
 # Inspect the saved plan, then apply THAT exact plan, not a new auto-approved plan.
 terraform -chdir=infra/mvp/m05 apply /tmp/m05.tfplan
 unset GOOGLE_OAUTH_ACCESS_TOKEN
@@ -100,7 +100,7 @@ Config file contains PUBLIC IDs/metadata only:
 
 ```json
 {
-  "project": "embody-cloud",
+  "project": "<project>",
   "region": "us-central1",
   "prefix": "embody-test-m05",
   "workspaceId": "ws_m05fixture01",

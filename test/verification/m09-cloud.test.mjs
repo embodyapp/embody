@@ -545,12 +545,12 @@ test("connection storm, denials, latency and restore fail closed", () => {
 test("PostgreSQL gates accept a dedicated Cloud SQL instance in place of a container", () => {
   assert.deepEqual(
     databaseServiceIdentity({
-      EMBODY_POSTGRES_PROVIDER_INSTANCE: "embody-cloud:us-central1:embody-test-m09-postgres",
+      EMBODY_POSTGRES_PROVIDER_INSTANCE: "example-project:us-central1:embody-test-m09-postgres",
     }),
     {
       name: "postgres-service",
       provider: "cloudsql",
-      instance: "embody-cloud:us-central1:embody-test-m09-postgres",
+      instance: "example-project:us-central1:embody-test-m09-postgres",
     },
   );
   assert.throws(
@@ -561,7 +561,7 @@ test("PostgreSQL gates accept a dedicated Cloud SQL instance in place of a conta
   assert.throws(
     () =>
       databaseServiceIdentity({
-        EMBODY_POSTGRES_PROVIDER_INSTANCE: "embody-cloud:us-central1:embody-test-m09-postgres",
+        EMBODY_POSTGRES_PROVIDER_INSTANCE: "example-project:us-central1:embody-test-m09-postgres",
         EMBODY_POSTGRES_TEST_CONTAINER: "abc",
       }),
     /not both/,
@@ -590,7 +590,7 @@ test("cost worksheet itemizes the baseline within the $50 ceiling and needs meas
 
 test("GCP provider module loads and refuses mutable images or other regions", async () => {
   const { createGcpProvider, loadBaseline } = await import("../../infra/mvp/m09/gcp.mjs");
-  const baseline = { project: "embody-cloud", region: "us-central1", prefix: "embody-test-m09" };
+  const baseline = { project: "example-project", region: "us-central1", prefix: "embody-test-m09" };
   const token = () => assert.fail("no token before a call");
   assert.throws(
     () =>
@@ -698,7 +698,7 @@ test("in-region SQL suite accepts only an embody-test instance and loopback prox
   const { parseSqlSecret } = await import("../../infra/mvp/m09/sql-suite.mjs");
   const url = (db) => `postgresql://r:p@127.0.0.1:5432/${db}`;
   const good = {
-    instance: "embody-cloud:us-central1:embody-test-m09-postgres",
+    instance: "example-project:us-central1:embody-test-m09-postgres",
     urls: {
       EMBODY_POSTGRES_URL: url("a"),
       EMBODY_POSTGRES_MIGRATION_URL: url("a"),

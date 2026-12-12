@@ -18,7 +18,7 @@ import {
 } from "../../infra/mvp/m09/queue-probe.mjs";
 const { Response } = globalThis;
 
-const project = "embody-cloud";
+const project = "example-project";
 const prefix = "embody-test-m09";
 const scope = { workspaceId: "ws_m09abcdef12a", appId: "wake" };
 const names = wakeResourceNames({ ...scope, project, prefix });

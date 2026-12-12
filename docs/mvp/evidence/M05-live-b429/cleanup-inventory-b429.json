@@ -19,32 +19,32 @@
   "privateFixtureStatePresent": false,
   "retainedFoundation": {
     "secretContainers": [
-      "projects/930896908754/secrets/embody-test-m05-platform-db",
-      "projects/930896908754/secrets/embody-test-m05-signer"
+      "projects/<project-number>/secrets/embody-test-m05-platform-db",
+      "projects/<project-number>/secrets/embody-test-m05-signer"
     ],
     "serviceAccounts": [
-      "embody-test-m05-platform-mig@embody-cloud.iam.gserviceaccount.com",
-      "embody-test-m05-builder@embody-cloud.iam.gserviceaccount.com",
-      "embody-test-m05-deployer@embody-cloud.iam.gserviceaccount.com",
-      "embody-test-m05-gateway@embody-cloud.iam.gserviceaccount.com"
+      "embody-test-m05-platform-mig@<project>.iam.gserviceaccount.com",
+      "embody-test-m05-builder@<project>.iam.gserviceaccount.com",
+      "embody-test-m05-deployer@<project>.iam.gserviceaccount.com",
+      "embody-test-m05-gateway@<project>.iam.gserviceaccount.com"
     ],
     "secretVersions": [
       {
-        "name": "projects/930896908754/secrets/embody-test-m05-platform-db/versions/1",
+        "name": "projects/<project-number>/secrets/embody-test-m05-platform-db/versions/1",
         "state": "DESTROYED"
       },
       {
-        "name": "projects/930896908754/secrets/embody-test-m05-signer/versions/2",
+        "name": "projects/<project-number>/secrets/embody-test-m05-signer/versions/2",
         "state": "DESTROYED"
       },
       {
-        "name": "projects/930896908754/secrets/embody-test-m05-signer/versions/1",
+        "name": "projects/<project-number>/secrets/embody-test-m05-signer/versions/1",
         "state": "DESTROYED"
       }
     ]
   },
   "backend": {
-    "bucket": "embody-cloud-tfstate-930896908754",
+    "bucket": "<project>-tfstate-<project-number>",
     "uniformBucketLevelAccess": true,
     "publicAccessPrevention": "enforced",
     "versioned": true,

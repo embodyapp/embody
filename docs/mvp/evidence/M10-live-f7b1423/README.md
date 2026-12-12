@@ -6,7 +6,7 @@ Owner / reviewer: claude / independent review pending
 Date: 2026-10-18 (run 582c24 finished 12:35 UTC)
 Commit: f7b1423 (clean tree; sanitized report run-582c24.json records commit and dirty=false)
 Runtime: Node 24.21.0, pnpm 11.25.0; gateway in-process with @embody/gateway GcsSourceObjectStore
-Environment: real GCP, project embody-cloud, us-central1, resource prefix embody-test-m10
+Environment: real GCP, project <project>, us-central1, resource prefix embody-test-m10
 Credentials: operator gcloud login (EMBODY_MVP_CLOUD_CREDENTIALS=gcloud), no key files
 Budget: owner-approved $2 (2026-10-18); suite refuses budgets above $2
 ```
@@ -14,7 +14,7 @@ Budget: owner-approved $2 (2026-10-18); suite refuses budgets above $2
 ## Command
 
 ```sh
-export EMBODY_MVP_CLOUD_PROJECT=embody-cloud EMBODY_MVP_CLOUD_RESOURCE_PREFIX=embody-test-m10
+export EMBODY_MVP_CLOUD_PROJECT=<project> EMBODY_MVP_CLOUD_RESOURCE_PREFIX=embody-test-m10
 export EMBODY_MVP_CLOUD_BUDGET_USD=2 EMBODY_MVP_CLOUD_BUDGET_APPROVED=true
 export EMBODY_MVP_CLOUD_CREDENTIALS=gcloud EMBODY_MVP_CLOUD_SUITES=m10
 pnpm build && caffeinate -i pnpm test:mvp:cloud
@@ -51,7 +51,7 @@ The fix is commit `f7b1423`; the passing run above is a fresh full run on it, no
 
 ## Cleanup and retained evidence
 
-Final independent inventory at 12:35 UTC: zero `embody-test-m10*` buckets and service accounts in `embody-cloud`; both run records in the state bucket read `status: removed`. Retained: the two names-only run records (`mvp/m10/runs/c524f3.json`, `582c24.json`) and these sanitized reports. No tokens, signed URLs, payloads or connection strings are stored.
+Final independent inventory at 12:35 UTC: zero `embody-test-m10*` buckets and service accounts in `<project>`; both run records in the state bucket read `status: removed`. Retained: the two names-only run records (`mvp/m10/runs/c524f3.json`, `582c24.json`) and these sanitized reports. No tokens, signed URLs, payloads or connection strings are stored.
 
 ## Known gaps
 
