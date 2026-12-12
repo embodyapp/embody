@@ -86,6 +86,20 @@ const store =
   profile === "hosted"
     ? new PostgresGatewayStore(required("GATEWAY_PLATFORM_DATABASE_URL"))
     : undefined;
+// OAuth sign-in for chat clients is on only when an issuer is configured (hosted profile only).
+const oauthIssuer = process.env["GATEWAY_OAUTH_ISSUER"];
+const oauth = oauthIssuer
+  ? {
+      publicUrl: required("GATEWAY_PUBLIC_URL"),
+      issuer: oauthIssuer,
+      ...(process.env["GATEWAY_OAUTH_JWKS_URL"]
+        ? { jwksUrl: process.env["GATEWAY_OAUTH_JWKS_URL"] }
+        : {}),
+      ...(process.env["GATEWAY_OAUTH_SCOPES"]
+        ? { scopes: process.env["GATEWAY_OAUTH_SCOPES"].split(/\s+/).filter(Boolean) }
+        : {}),
+    }
+  : undefined;
 const app = store
   ? createWorkspaceGateway({
       store,
@@ -94,6 +108,7 @@ const app = store
       invocationToken: cloudRunInvocationToken({
         serviceAccountEmail: required("GATEWAY_SERVICE_ACCOUNT_EMAIL"),
       }),
+      ...(oauth ? { oauth } : {}),
     })
   : referenceGateway();
 if (store) app.addHook("onClose", () => store.close());

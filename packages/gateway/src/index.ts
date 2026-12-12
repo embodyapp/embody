@@ -10,7 +10,19 @@ export {
   type CatalogWrite,
   type WorkspaceCredential,
   type CredentialWrite,
+  newMember,
+  type WorkspaceMember,
+  type MemberWrite,
+  type WorkspaceMemberStore,
 } from "./store.js";
+export {
+  DEFAULT_OAUTH_SCOPES,
+  oauthActorId,
+  oauthClientLabel,
+  protectedResourceMetadataUrl,
+  workspaceResource,
+  type WorkspaceOAuthOptions,
+} from "./oauth.js";
 export { createWorkspaceGateway, type WorkspaceGatewayOptions } from "./workspace.js";
 export {
   SourceAdmissionError,

@@ -108,6 +108,61 @@ export interface WorkspaceCredential {
   readonly revision: number;
 }
 export type CredentialWrite = Omit<WorkspaceCredential, "revision">;
+/**
+ * P15-07: a person allowed to use a workspace through OAuth sign-in. Invited by email
+ * (`subject: null`), linked to the issuer's stable subject on first sign-in with a verified
+ * email. Read on every request; no positive cache.
+ */
+export interface WorkspaceMember {
+  readonly workspaceId: string;
+  /** `mem_[a-z0-9]{8,64}`. */
+  readonly id: string;
+  /** The OAuth issuer the member signs in with (the gateway's configured issuer). */
+  readonly issuer: string;
+  /** The issuer's `sub`; null until the first verified sign-in links it. Immutable once set. */
+  readonly subject: string | null;
+  /** Lowercased email the member was invited with. */
+  readonly email: string;
+  readonly grants: readonly ScopedGrant[];
+  readonly revoked: boolean;
+  readonly revision: number;
+}
+export type MemberWrite = Omit<WorkspaceMember, "revision">;
+/**
+ * Member records, kept apart from `GatewayStore` so store wrappers delegate only when they serve
+ * OAuth. All writes are CAS (`null` = create only) and advance the workspace revision.
+ */
+export interface WorkspaceMemberStore {
+  putMember(value: MemberWrite, expectedRevision: number | null): Promise<WorkspaceMember>;
+  memberBySubject(
+    workspaceId: string,
+    issuer: string,
+    subject: string,
+  ): Promise<WorkspaceMember | null>;
+  memberByEmail(
+    workspaceId: string,
+    issuer: string,
+    email: string,
+  ): Promise<WorkspaceMember | null>;
+  listMembers(workspaceId: string): Promise<readonly WorkspaceMember[]>;
+}
+/** Builds an unlinked, unrevoked invite with a fresh id and a lowercased, trimmed email. */
+export function newMember(input: {
+  workspaceId: string;
+  issuer: string;
+  email: string;
+  grants: readonly ScopedGrant[];
+}): MemberWrite {
+  return {
+    workspaceId: input.workspaceId,
+    id: `mem_${randomBytes(12).toString("hex")}`,
+    issuer: input.issuer,
+    subject: null,
+    email: input.email.trim().toLowerCase(),
+    grants: input.grants,
+    revoked: false,
+  };
+}
 export interface WorkspaceSnapshot {
   readonly workspace: Workspace;
   readonly apps: readonly CatalogApp[];
@@ -210,6 +265,61 @@ function validateCredential(value: CredentialWrite): CredentialWrite {
     revoked: value.revoked,
   });
 }
+function validateMember(value: MemberWrite): MemberWrite {
+  id(value.workspaceId);
+  let issuerUrl: URL | undefined;
+  try {
+    issuerUrl = new URL(value.issuer);
+  } catch {
+    issuerUrl = undefined;
+  }
+  if (
+    typeof value.id !== "string" ||
+    !/^mem_[a-z0-9]{8,64}$/.test(value.id) ||
+    !issuerUrl ||
+    !(
+      issuerUrl.protocol === "https:" ||
+      (issuerUrl.protocol === "http:" &&
+        (issuerUrl.hostname === "localhost" || issuerUrl.hostname === "127.0.0.1"))
+    ) ||
+    (value.subject !== null &&
+      (typeof value.subject !== "string" ||
+        value.subject.length < 1 ||
+        value.subject.length > 255 ||
+        // eslint-disable-next-line no-control-regex -- control characters are exactly what is rejected.
+        /[\u0000-\u001f\u007f]/.test(value.subject))) ||
+    typeof value.email !== "string" ||
+    value.email.length > 254 ||
+    value.email !== value.email.trim().toLowerCase() ||
+    !/^[^\s@]+@[^\s@]+$/.test(value.email) ||
+    typeof value.revoked !== "boolean"
+  )
+    throw new BadRequestError("Invalid member record");
+  for (const grant of value.grants) {
+    ScopedGrantSchema.parse({ version: 1, ...grant });
+    if (grant.workspaceId !== value.workspaceId)
+      throw new BadRequestError("Grant workspace mismatch");
+  }
+  return clone({
+    workspaceId: value.workspaceId,
+    id: value.id,
+    issuer: value.issuer,
+    subject: value.subject,
+    email: value.email,
+    grants: value.grants,
+    revoked: value.revoked,
+  });
+}
+/** Identity fields never change; the subject may be linked once and then never changes. */
+function checkMemberIdentity(prior: WorkspaceMember | undefined, value: MemberWrite): void {
+  if (!prior) return;
+  if (
+    prior.issuer !== value.issuer ||
+    prior.email !== value.email ||
+    (prior.subject !== null && prior.subject !== value.subject)
+  )
+    throw new BadRequestError("Member identity is immutable");
+}
 const defaultPolicy: GatewayRegistryOptions = { credentials: {} };
 /** Disabling or deleting an app advances its lifecycle fence; other writes keep it. */
 function nextLifecycleFence(prior: CatalogApp | undefined, value: CatalogWrite): number {
@@ -275,8 +385,9 @@ function sameSourceIdentity(a: SourceRecord, b: SourceRecord): boolean {
 }
 /* eslint-disable @typescript-eslint/require-await -- Atomic memory operations contain no await; async converts validation/CAS errors to rejections. */
 export class MemoryGatewayStore
-  implements GatewayStore, SourceStore, ArtifactStore, DeploymentStore
+  implements GatewayStore, WorkspaceMemberStore, SourceStore, ArtifactStore, DeploymentStore
 {
+  private members = new Map<string, WorkspaceMember>();
   private sources = new Map<string, SourceRecord>();
   private artifacts = new Map<string, ArtifactRecord>();
   private workspaces = new Map<string, Workspace>();
@@ -381,6 +492,55 @@ export class MemoryGatewayStore
       [...this.credentials.values()].find(
         (c) => c.workspaceId === workspaceId && c.hash === hash,
       ) ?? null,
+    );
+  }
+  public async putMember(input: MemberWrite, expected: number | null): Promise<WorkspaceMember> {
+    const value = validateMember(input);
+    const key = `${value.workspaceId}/${value.id}`;
+    const prior = this.members.get(key);
+    cas(prior, expected);
+    checkMemberIdentity(prior, value);
+    for (const other of this.members.values()) {
+      if (other.workspaceId !== value.workspaceId || other.id === value.id) continue;
+      if (
+        other.issuer === value.issuer &&
+        (other.email === value.email || (value.subject !== null && other.subject === value.subject))
+      )
+        throw new ConflictError("Member exists");
+    }
+    this.bump(value.workspaceId);
+    const next = { ...value, revision: (prior?.revision ?? 0) + 1 };
+    this.members.set(key, next);
+    return clone(next);
+  }
+  public async memberBySubject(
+    workspaceId: string,
+    issuer: string,
+    subject: string,
+  ): Promise<WorkspaceMember | null> {
+    return clone(
+      [...this.members.values()].find(
+        (m) => m.workspaceId === workspaceId && m.issuer === issuer && m.subject === subject,
+      ) ?? null,
+    );
+  }
+  public async memberByEmail(
+    workspaceId: string,
+    issuer: string,
+    email: string,
+  ): Promise<WorkspaceMember | null> {
+    const wanted = email.trim().toLowerCase();
+    return clone(
+      [...this.members.values()].find(
+        (m) => m.workspaceId === workspaceId && m.issuer === issuer && m.email === wanted,
+      ) ?? null,
+    );
+  }
+  public async listMembers(workspaceId: string): Promise<readonly WorkspaceMember[]> {
+    return clone(
+      [...this.members.values()]
+        .filter((m) => m.workspaceId === workspaceId)
+        .sort((a, b) => (a.email < b.email ? -1 : a.email > b.email ? 1 : 0)),
     );
   }
   public async admitSource(
@@ -887,7 +1047,7 @@ export class MemoryGatewayStore
 /* eslint-enable @typescript-eslint/require-await */
 /** Platform database only. Migrations must be invoked separately using the maintenance role. */
 export class PostgresGatewayStore
-  implements GatewayStore, SourceStore, ArtifactStore, DeploymentStore
+  implements GatewayStore, WorkspaceMemberStore, SourceStore, ArtifactStore, DeploymentStore
 {
   private readonly pool: Pool;
   private closing?: Promise<void>;
@@ -937,7 +1097,9 @@ export class PostgresGatewayStore
         CREATE INDEX IF NOT EXISTS embody_platform_artifacts_retention ON embody_platform_artifacts(retain_until) WHERE NOT pinned;
         CREATE TABLE IF NOT EXISTS embody_platform_deployments (workspace_id text NOT NULL REFERENCES embody_platform_workspaces(id), deployment_id text NOT NULL, app_id text NOT NULL, idempotency_key text NOT NULL, state text NOT NULL CHECK (state IN ('accepted','validating','building','provisioning','checking','promoting','active','failed','cancelled')), due_at timestamptz NOT NULL, lease_until timestamptz, cleanup boolean NOT NULL DEFAULT false, retain_until timestamptz NOT NULL, revision bigint NOT NULL CHECK (revision > 0), document jsonb NOT NULL, PRIMARY KEY(workspace_id,deployment_id), UNIQUE(workspace_id,app_id,idempotency_key));
         CREATE INDEX IF NOT EXISTS embody_platform_deployments_due ON embody_platform_deployments(due_at) WHERE state NOT IN ('active','failed','cancelled') OR cleanup;
-        CREATE TABLE IF NOT EXISTS embody_platform_releases (workspace_id text NOT NULL REFERENCES embody_platform_workspaces(id), release_id text NOT NULL, app_id text NOT NULL, deployment_id text NOT NULL, artifact_id text NOT NULL, created_at timestamptz NOT NULL, document jsonb NOT NULL, PRIMARY KEY(workspace_id,release_id), UNIQUE(workspace_id,deployment_id));`);
+        CREATE TABLE IF NOT EXISTS embody_platform_releases (workspace_id text NOT NULL REFERENCES embody_platform_workspaces(id), release_id text NOT NULL, app_id text NOT NULL, deployment_id text NOT NULL, artifact_id text NOT NULL, created_at timestamptz NOT NULL, document jsonb NOT NULL, PRIMARY KEY(workspace_id,release_id), UNIQUE(workspace_id,deployment_id));
+        CREATE TABLE IF NOT EXISTS embody_platform_members (workspace_id text NOT NULL REFERENCES embody_platform_workspaces(id), id text NOT NULL, issuer text NOT NULL, subject text, email text NOT NULL, document jsonb NOT NULL, PRIMARY KEY(workspace_id,id), UNIQUE(workspace_id,issuer,email));
+        CREATE UNIQUE INDEX IF NOT EXISTS embody_platform_members_subject ON embody_platform_members(workspace_id,issuer,subject) WHERE subject IS NOT NULL;`);
       // M13: releases replaced before M13 have no lifecycle and may still pin their artifact
       // and source (M12 re-review N1/N3). Mark them inactive now, with the inactive-release
       // retention starting now, and release what any inactive release still pins. An inactive
@@ -1011,7 +1173,7 @@ export class PostgresGatewayStore
       : null;
   }
   private async write<T extends { workspaceId: string; id?: string; appId?: string }, R>(
-    table: "apps" | "credentials",
+    table: "apps" | "credentials" | "members",
     value: T,
     expected: number | null,
     build: (prior: R | undefined) => R,
@@ -1032,7 +1194,13 @@ export class PostgresGatewayStore
       const prior = existing.rows[0]?.document;
       cas(prior as { revision: number } | undefined, expected);
       const next = build(prior);
-      if (table === "credentials")
+      if (table === "members") {
+        const member = next as WorkspaceMember;
+        await client.query(
+          `INSERT INTO embody_platform_members(workspace_id,id,issuer,subject,email,document) VALUES($1,$2,$3,$4,$5,$6) ON CONFLICT(workspace_id,id) DO UPDATE SET issuer=EXCLUDED.issuer,subject=EXCLUDED.subject,email=EXCLUDED.email,document=EXCLUDED.document`,
+          [value.workspaceId, key, member.issuer, member.subject, member.email, next],
+        );
+      } else if (table === "credentials")
         await client.query(
           `INSERT INTO embody_platform_credentials(workspace_id,id,hash,document) VALUES($1,$2,$3,$4) ON CONFLICT(workspace_id,id) DO UPDATE SET hash=EXCLUDED.hash,document=EXCLUDED.document`,
           [value.workspaceId, key, (next as WorkspaceCredential).hash, next],
@@ -1091,6 +1259,49 @@ export class PostgresGatewayStore
         )
       ).rows[0]?.document ?? null
     );
+  }
+  public async putMember(input: MemberWrite, expected: number | null): Promise<WorkspaceMember> {
+    const value = validateMember(input);
+    return this.write<MemberWrite, WorkspaceMember>("members", value, expected, (prior) => {
+      checkMemberIdentity(prior, value);
+      return { ...value, revision: (prior?.revision ?? 0) + 1 };
+    });
+  }
+  public async memberBySubject(
+    workspaceId: string,
+    issuer: string,
+    subject: string,
+  ): Promise<WorkspaceMember | null> {
+    return (
+      (
+        await this.pool.query<{ document: WorkspaceMember }>(
+          "SELECT document FROM embody_platform_members WHERE workspace_id=$1 AND issuer=$2 AND subject=$3",
+          [workspaceId, issuer, subject],
+        )
+      ).rows[0]?.document ?? null
+    );
+  }
+  public async memberByEmail(
+    workspaceId: string,
+    issuer: string,
+    email: string,
+  ): Promise<WorkspaceMember | null> {
+    return (
+      (
+        await this.pool.query<{ document: WorkspaceMember }>(
+          "SELECT document FROM embody_platform_members WHERE workspace_id=$1 AND issuer=$2 AND email=$3",
+          [workspaceId, issuer, email.trim().toLowerCase()],
+        )
+      ).rows[0]?.document ?? null
+    );
+  }
+  public async listMembers(workspaceId: string): Promise<readonly WorkspaceMember[]> {
+    return (
+      await this.pool.query<{ document: WorkspaceMember }>(
+        "SELECT document FROM embody_platform_members WHERE workspace_id=$1 ORDER BY email",
+        [workspaceId],
+      )
+    ).rows.map((row) => row.document);
   }
   public async admit(record: AuditRecord): Promise<void> {
     const client = await this.pool.connect();

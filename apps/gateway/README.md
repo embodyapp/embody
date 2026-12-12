@@ -30,3 +30,7 @@ The Compose ports bind only to loopback. The stack uses intentional test-only se
 This application is the deployable distributed-test reference process, **not** a general-purpose gateway: it hardcodes Kanban and Email credentials and example principals. Its `E2E_SECOND_API_KEY` is only for tenant/scope isolation tests. For a real deployment, compose your own `@embody/gateway` service with your identity, registry, audit, endpoint policy, TLS, and secret-management choices; see [self-hosting the Gateway](../../docs/production/07-self-hosting-the-gateway.md).
 
 To build and run the reference process directly: `pnpm --filter @embody/app-gateway build` and `pnpm --filter @embody/app-gateway start` (supply its environment yourself). Registration is at `/register` and `/api/registry/register` (with heartbeat routes); execution is under `/api/execute`, discovery under `/api/catalog`, and MCP under `/mcp`.
+
+## OAuth sign-in (hosted profile)
+
+Set `GATEWAY_OAUTH_ISSUER` (and `GATEWAY_PUBLIC_URL`, the gateway's absolute public URL) to let Claude and ChatGPT sign in to `/w/<workspace>/mcp`; optional `GATEWAY_OAUTH_JWKS_URL` and space-separated `GATEWAY_OAUTH_SCOPES`. OAuth is off when the issuer is unset, and the reference profile ignores these variables. Access requires a workspace member (`scripts/workspace-members.mjs`); see [Workspaces](../../docs/mvp/WORKSPACES.md#oauth-sign-in-and-workspace-members-p15-07).

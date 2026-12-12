@@ -19,9 +19,9 @@ CLI configuration must set `EMBODY_GATEWAY_URL=https://gateway.example/w/ws_work
 
 ## Platform schema and least-privilege roles
 
-Use a **separate platform database** for the gateway store. Tables: `embody_platform_workspaces`, `embody_platform_apps`, `embody_platform_credentials`. Keys/foreign keys and unique constraints bind records to workspace; names and credential hashes are unique per workspace. App runtimes cannot CONNECT to the platform DB; gateway runtime cannot CONNECT to app fixture DBs. The disposable SQL fixture actually checks these negatives, not just role labels.
+Use a **separate platform database** for the gateway store. Tables: `embody_platform_workspaces`, `embody_platform_apps`, `embody_platform_credentials`, `embody_platform_members` (and the later source, artifact, deployment, release, quota and audit tables). Keys/foreign keys and unique constraints bind records to workspace; names and credential hashes are unique per workspace. App runtimes cannot CONNECT to the platform DB; gateway runtime cannot CONNECT to app fixture DBs. The disposable SQL fixture actually checks these negatives, not just role labels.
 
-Migrate using restricted maintenance credentials via `new PostgresGatewayStore(maintenanceUrl).migrate()`, then close that store. Runtime must have schema USAGE and SELECT/INSERT/UPDATE/DELETE on the three tables, **not** schema CREATE, ownership, superuser, BYPASSRLS, role/DB creation or maintenance-role membership. `migrate()` checks maintenance authority and wraps DDL in an advisory-locked transaction. Provisioning methods belong to trusted control-plane code, not an app or unauthenticated API. Platform runtime is trusted across workspaces; this is **not** RLS against a compromised gateway or production/provider containment proof.
+Migrate using restricted maintenance credentials via `new PostgresGatewayStore(maintenanceUrl).migrate()`, then close that store. Runtime must have schema USAGE and SELECT/INSERT/UPDATE/DELETE on every platform table (including `embody_platform_members`), **not** schema CREATE, ownership, superuser, BYPASSRLS, role/DB creation or maintenance-role membership. `migrate()` checks maintenance authority and wraps DDL in an advisory-locked transaction. Provisioning methods belong to trusted control-plane code, not an app or unauthenticated API. Platform runtime is trusted across workspaces; this is **not** RLS against a compromised gateway or production/provider containment proof.
 
 For a runnable disposable fixture and migration/grants, use [TESTING.md](./TESTING.md), `scripts/prepare-platform.mjs` and `test/postgres/init.sql`. Never run fixture scripts against production/customer DBs. Production IAM, network policy and credential rotation are M05/M09 qualification work.
 
@@ -71,3 +71,37 @@ Runtime startup: `GATEWAY_PROFILE=hosted`, `GATEWAY_PLATFORM_DATABASE_URL` (plat
 ## Acceptance evidence
 
 Shared memory/real PostgreSQL conformance plus separate-process persistence, actual hosted bootstrap, closed-pool fail-closed, SQL privilege negatives, independent connection pools/two gateway instances, real MCP clients and CLI binary prefix regressions implement M04.a–d. Mandatory `pnpm test:gateway-store` and `pnpm test:mvp` reject missing config, empty reports and **any required skip**. See the tracker and dated evidence for executed candidates; source-level tests alone are not completion evidence.
+
+## OAuth sign-in and workspace members (P15-07)
+
+Chat clients (Claude, ChatGPT) cannot send a workspace key, so a hosted gateway can also accept OAuth sign-in ([ADR 0006 Amendment 3](../adr/0006-central-mcp-gateway.md)). Workspace keys keep working unchanged and are never sent to the issuer.
+
+**Enable** (hosted profile only; off when `GATEWAY_OAUTH_ISSUER` is unset):
+
+| Variable | Meaning |
+|---|---|
+| `GATEWAY_PUBLIC_URL` | Absolute public base URL of the gateway (required with the issuer) |
+| `GATEWAY_OAUTH_ISSUER` | The single token issuer (exact `iss`), e.g. the WorkOS AuthKit domain |
+| `GATEWAY_OAUTH_JWKS_URL` | Optional; default is `jwks_uri` from the issuer's discovery document |
+| `GATEWAY_OAUTH_SCOPES` | Optional space-separated scopes advertised; default `openid profile email offline_access` |
+
+**Routes.** `GET /.well-known/oauth-protected-resource/w/<workspace>` (and the same path with `/mcp`) serves RFC 9728 metadata with `resource` = `<publicUrl>/w/<workspace>`. Requests under `/w/<workspace>/` without a valid credential get `401` with `WWW-Authenticate: Bearer resource_metadata="<url>", scope="<scopes>"` (plus `error="invalid_token"` when a token was sent). At the provider, add `<publicUrl>/w/*` as a resource indicator and configure no default resource.
+
+**Checks.** The token must be a JWT signed with RS256, ES256 or PS256 by the issuer's keys, with `iss` equal to the issuer, `aud` containing `<publicUrl>/w/<workspace>` (the workspace always comes from the URL), a valid `exp` and a `sub`. A valid token for someone who is not a member gets `403` with the same answer whether or not the workspace exists.
+
+**Members.** Table `embody_platform_members` (workspace, issuer, subject, email, grants, revoked). Lifecycle: invite by email, the first verified sign-in links the issuer's subject (the userinfo `sub` must equal the token `sub` and `email_verified` must be `true`), revoke denies the very next request (nothing is cached). An email already linked to another subject is never re-linked.
+
+**Operator commands** (trusted code with the platform database URL):
+
+```sh
+GATEWAY_PLATFORM_DATABASE_URL=<url> GATEWAY_OAUTH_ISSUER=<issuer> \
+  node scripts/workspace-members.mjs add    --workspace ws_x --email a@b.c --app app_y [--app app_z] [--role app-caller]
+  node scripts/workspace-members.mjs list   --workspace ws_x
+  node scripts/workspace-members.mjs revoke --workspace ws_x --email a@b.c
+```
+
+`add` on an existing member merges grants and restores a revoked member. Output never includes subjects.
+
+**Authority.** OAuth connections use only `app-caller` grants; they never deploy or administer, and `/v1/workspaces/...` source and deployment routes accept workspace keys only. A token whose scopes include `apps:read` but not `apps:call` sees only read-effect actions.
+
+**Migrating an existing deployment.** Run `new PostgresGatewayStore(<maintenance URL>).migrate()` again (idempotent) and grant the runtime role DML on the new table before deploying: `GRANT SELECT,INSERT,UPDATE,DELETE ON TABLE public.embody_platform_members TO <runtime role>;`. The previous gateway version keeps working against the migrated database.

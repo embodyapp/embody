@@ -1,7 +1,7 @@
 # ADR 0006: Central MCP gateway, org tenancy and delegated agent principal
 
-- Status: Accepted, amended (Amendments 1 and 2)
-- Date: 2026-10-08 (accepted 2026-10-08; Amendment 1 2026-10-08)
+- Status: Accepted, amended (Amendments 1, 2 and 3)
+- Date: 2026-10-08 (accepted 2026-10-08; Amendment 1 2026-10-08; Amendment 3 2026-12-12)
 - Decision gate: D-07
 - Plans: [design](../plans/central-mcp-gateway.md), [Phase 15](../implementation-plan/15-central-mcp-gateway.md)
 
@@ -60,6 +60,23 @@ The owner selected a narrower first hosted release: [minimal MVP](../mvp/README.
 - No app wake sweep or daily safety wake is needed for unsupported background workloads. The deployment controller still needs durable jobs and external recovery independent of gateway processes.
 - An `idempotent` annotation alone does not authorize ambiguous mutation replay. Generated updates and Kanban bulk moves run hooks/publish events again and must not automatically claim idempotency. M07 requires proven retry semantics or an explicit unknown outcome.
 - Implementation evidence for P15-01/02/06 on the integration branch does not establish persistent tenancy, safe sleep or production readiness; see the [M01 integration report](../mvp/evidence/M01-integration.md).
+
+## Amendment 3: one Embody sign-in, workspace-bound tokens, membership-based access (2026-12-12)
+
+Accepted 2026-12-12 after the P15-07 sign-in provider trial (`feat/p15-07-oauth-spike`, results in [MCP client support](../guides/mcp-client-support.md)). Reverses the OAuth deferral in Amendment 2.
+
+Context: decision 9 and P15-07 assumed each workspace configures its own identity provider as the token issuer. Small teams have none to configure, so they could never connect Claude chat, ChatGPT or cloud agents. Workspace keys are shared secrets with no per-person identity or revocation.
+
+- **One issuer.** Embody uses one managed authorization server (WorkOS AuthKit after the trial) as the token issuer for all workspaces. It provides sign-in, Client ID Metadata Documents and Dynamic Client Registration, PKCE S256, resource indicators and refresh tokens. The gateway remains a resource server only (decision 9 is unchanged) and depends only on standard OAuth/OIDC, so the vendor can be swapped by changing the issuer.
+- **Workspace from the URL, bound by audience.** A workspace's resource identifier is `<publicUrl>/w/<workspace>`, a path prefix of its MCP URL (the provider accepts wildcards only as the final path segment, so one `<publicUrl>/w/*` entry covers every workspace). Protected-resource metadata (RFC 9728) is served at `/.well-known/oauth-protected-resource/w/<workspace>` (and the same path with `/mcp`). The token's `aud` must contain that resource; issuer, signature (asymmetric algorithms only, keys from the issuer's JWKS), expiry and subject are checked. Checks are stateless, so they work with scale-to-zero. No default resource indicator is configured, so a token without a resource binds to no workspace.
+- **Membership decides access.** The gateway store holds workspace members (issuer, subject, invited email, `ScopedGrant`s, revoked, revision), read on every request, so removal takes effect on the next call. Members are invited by email; on first sign-in the gateway asks the issuer's OIDC userinfo endpoint with the caller's token and links the member's subject only when the email is verified and the userinfo subject matches the token. A valid token for a non-member grants nothing (`403`), with the same answer whether or not the workspace exists. Token claims never grant Embody roles.
+- **Least privilege.** OAuth connections use only app-caller permissions from the member's grants; deployment and administration are never available through OAuth. A token whose scopes include `apps:read` but not `apps:call` sees only read-effect actions.
+- **Discovery and errors.** `401` with `WWW-Authenticate: Bearer resource_metadata="…", scope="…"` (plus `error="invalid_token"` when a token was sent); unknown and known workspaces return the same challenge.
+- **Attribution.** OAuth principals are `human` with an opaque actor id derived from issuer and subject, and become delegated agents on MCP (decision 7), with the OAuth client (`azp`/`client_id`, a Client ID Metadata Document URL reduced to its host name) recorded as the delegation client.
+- **Workspace keys stay** for CLI, CI and header-capable clients, and are never sent to the issuer.
+- **Customer identity providers** (Okta, Entra ID, Google Workspace) are added later as SSO connections inside the same authorization server, so the gateway does not change. This replaces the per-workspace `OrgAuthConfig` issuer in P15-07.
+
+Consequences: a vendor dependency for sign-in; a membership table (`embody_platform_members`) and operator member commands; the P15-07 section of the Phase 15 plan describes the implemented design.
 
 ## Consequences
 
