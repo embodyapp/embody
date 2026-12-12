@@ -8,7 +8,7 @@ import {
 } from "../src/index.js";
 
 const KEY = "sources/ws_aaaaaaaa/app_aaaaaaaa/src_aaaaaaaa.tar.gz";
-const SIGNER = "embody-source-signer@<project>.iam.gserviceaccount.com";
+const SIGNER = "embody-source-signer@example-project.iam.gserviceaccount.com";
 const TOKEN = "ya29.test-access-token-not-real";
 const { privateKey, publicKey } = generateKeyPairSync("rsa", { modulusLength: 2048 });
 
