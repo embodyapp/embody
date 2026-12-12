@@ -6,6 +6,20 @@ on:
     branches: [main]
 
 jobs:
+  private-identifiers:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+      # Skips with a notice when the secret is unavailable (forks, PRs without secrets).
+      - run: node scripts/check-private-identifiers.mjs
+        env:
+          PRIVATE_IDENTIFIERS: ${{ secrets.PRIVATE_IDENTIFIERS }}
+
   terraform:
     runs-on: ubuntu-latest
     permissions:

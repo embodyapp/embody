@@ -15,9 +15,19 @@ import {
 } from "../../../packages/storage/dist/index.js";
 const { fetch, AbortSignal } = globalThis;
 const exec = promisify(execFile);
-const project = "<project>",
-  prefix = "embody-test-m05",
+const prefix = "embody-test-m05",
   region = "us-central1";
+/** The operator's GCP project ID. Never defaulted: set EMBODY_MVP_CLOUD_PROJECT explicitly. */
+export function cloudProject() {
+  const value = process.env.EMBODY_MVP_CLOUD_PROJECT?.trim();
+  if (!value)
+    throw new Error(
+      "EMBODY_MVP_CLOUD_PROJECT is required: set it to the approved operator GCP project ID",
+    );
+  return value;
+}
+/** JWT issuer the M05 fixture gateway signs with; derived from the project, never hard-coded. */
+export const fixtureIssuer = (project) => `https://${project}.m05.gateway`;
 const path = "/tmp/embody-m05-private/fixture.json";
 export async function operator() {
   const token = (await exec("gcloud", ["auth", "print-access-token"])).stdout.trim();
@@ -59,9 +69,9 @@ export async function savePrivate(data) {
 }
 const password = () => randomBytes(32).toString("base64url");
 async function main() {
+  const project = cloudProject();
   if (
     process.env.EMBODY_MVP_CLOUD_BUDGET_APPROVED !== "true" ||
-    process.env.EMBODY_MVP_CLOUD_PROJECT !== project ||
     process.env.EMBODY_MVP_CLOUD_BUDGET_USD !== "10"
   )
     throw new Error("Approval required");

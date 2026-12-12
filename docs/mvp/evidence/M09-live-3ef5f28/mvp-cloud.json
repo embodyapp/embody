@@ -224,7 +224,7 @@
       "M09.b.builder": {
         "bindings": [
           {
-            "resource": "projects/<project>/locations/us-central1/repositories/embody-test-m09-images",
+            "resource": "projects/<project>/locations/<region>/repositories/embody-test-m09-images",
             "role": "roles/artifactregistry.writer"
           }
         ],

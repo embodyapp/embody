@@ -1,6 +1,6 @@
 // Operator launches bounded jobs; probes themselves use ONLY attached workload metadata.
 import { setTimeout as delay } from "node:timers/promises";
-import { operator, loadPrivate } from "./bootstrap.mjs";
+import { operator, loadPrivate, fixtureIssuer } from "./bootstrap.mjs";
 import { fixtureConfigDigest } from "../../../scripts/probe-m05-runtime.mjs";
 import { servingInventory } from "./inventory.mjs";
 async function main() {
@@ -147,7 +147,7 @@ async function main() {
   ];
   if (mode === "gateway-probe")
     env.push(
-      { name: "GATEWAY_JWT_ISSUER", value: "https://<project>.m05.gateway" },
+      { name: "GATEWAY_JWT_ISSUER", value: fixtureIssuer(project) },
       {
         name: "GATEWAY_JWT_KID",
         value: ["initial", "publish"].includes(data.phase) ? "m05-key-1" : "m05-key-2",

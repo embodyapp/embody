@@ -1,12 +1,12 @@
 {
   "capturedAt": "2026-10-13T13:24:03.436Z",
   "repository": {
-    "name": "projects/<project>/locations/us-central1/repositories/embody-test-m05-images",
+    "name": "projects/<project>/locations/<region>/repositories/embody-test-m05-images",
     "format": "DOCKER",
     "packageCount": 0
   },
   "queue": {
-    "name": "projects/<project>/locations/us-central1/queues/embody-test-m05-deployments",
+    "name": "projects/<project>/locations/<region>/queues/embody-test-m05-deployments",
     "state": "RUNNING",
     "taskCount": 0
   },

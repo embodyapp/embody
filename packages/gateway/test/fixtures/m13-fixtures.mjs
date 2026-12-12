@@ -15,8 +15,8 @@ const quiet = (pool) => {
 export const PROJECT_NUMBER = "123456789012";
 export const platform = {
   prefix: "emt",
-  gatewayServiceAccount: "embody-gateway@<project>.iam.gserviceaccount.com",
-  controllerServiceAccount: "embody-controller@<project>.iam.gserviceaccount.com",
+  gatewayServiceAccount: "embody-gateway@example-project.iam.gserviceaccount.com",
+  controllerServiceAccount: "embody-controller@example-project.iam.gserviceaccount.com",
   jwtIssuer: "https://gateway.example.com",
   jwksUrl: "https://gateway.example.com/.well-known/jwks.json",
   projectNumber: PROJECT_NUMBER,
@@ -110,14 +110,14 @@ export function createTableCandidates(connectionString, afterCreate = async () =
 /** IAM and Secret Manager semantics; `afterAddVersion` is the crash point before the role update. */
 export function createTableIdentities(connectionString, afterAddVersion = async () => undefined) {
   const pool = quiet(new Pool({ connectionString, max: 2 }));
-  const email = (id) => `${id}@<project>.iam.gserviceaccount.com`;
+  const email = (id) => `${id}@example-project.iam.gserviceaccount.com`;
   return {
     async account(id) {
       const found = await pool.query("SELECT 1 FROM m13_fixture_accounts WHERE id = $1", [id]);
       return found.rowCount ? { email: email(id) } : null;
     },
     emailOf: (id) => email(id),
-    queuePath: (queue) => `projects/<project>/locations/us-central1/queues/${queue}`,
+    queuePath: (queue) => `projects/example-project/locations/us-central1/queues/${queue}`,
     async grantOnAccount() {},
     async ensureAccount(id) {
       await pool.query("INSERT INTO m13_fixture_accounts (id) VALUES ($1) ON CONFLICT DO NOTHING", [
@@ -171,7 +171,7 @@ export function createTableIdentities(connectionString, afterAddVersion = async 
     },
     async ensureWakeQueue(queue, invoker) {
       return {
-        queue: `projects/<project>/locations/us-central1/queues/${queue}`,
+        queue: `projects/example-project/locations/us-central1/queues/${queue}`,
         invokerEmail: email(invoker),
       };
     },
