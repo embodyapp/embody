@@ -108,6 +108,57 @@ export interface WorkspaceCredential {
   readonly revision: number;
 }
 export type CredentialWrite = Omit<WorkspaceCredential, "revision">;
+/**
+ * P15-07: a person allowed to use a workspace through OAuth sign-in. Invited by email
+ * (`subject: null`), linked to the issuer's stable subject on first sign-in with a verified
+ * email. Read on every request; no positive cache.
+ */
+export interface WorkspaceMember {
+  readonly workspaceId: string;
+  /** `mem_[a-z0-9]{8,64}`. */
+  readonly id: string;
+  /** The OAuth issuer the member signs in with (the gateway's configured issuer). */
+  readonly issuer: string;
+  /** The issuer's `sub`; null until the first verified sign-in links it. Immutable once set. */
+  readonly subject: string | null;
+  /** Lowercased email the member was invited with. */
+  readonly email: string;
+  readonly grants: readonly ScopedGrant[];
+  readonly revoked: boolean;
+  readonly revision: number;
+}
+export type MemberWrite = Omit<WorkspaceMember, "revision">;
+/**
+ * Member records, kept apart from `GatewayStore` so store wrappers delegate only when they serve
+ * OAuth. All writes are CAS (`null` = create only) and advance the workspace revision.
+ */
+export interface WorkspaceMemberStore {
+  putMember(value: MemberWrite, expectedRevision: number | null): Promise<WorkspaceMember>;
+  memberBySubject(
+    workspaceId: string,
+    issuer: string,
+    subject: string,
+  ): Promise<WorkspaceMember | null>;
+  memberByEmail(
+    workspaceId: string,
+    issuer: string,
+    email: string,
+  ): Promise<WorkspaceMember | null>;
+  listMembers(workspaceId: string): Promise<readonly WorkspaceMember[]>;
+}
+/* eslint-disable @typescript-eslint/no-unused-vars -- P15-07 stubs; remove with the stubs. */
+/** Builds an unlinked, unrevoked invite with a fresh id and a lowercased, trimmed email. */
+export function newMember(_input: {
+  workspaceId: string;
+  issuer: string;
+  email: string;
+  grants: readonly ScopedGrant[];
+}): MemberWrite {
+  throw new Error("P15-07: newMember not implemented");
+}
+const notImplemented = (name: string): Promise<never> =>
+  Promise.reject(new Error(`P15-07: ${name} not implemented`));
+/* eslint-enable @typescript-eslint/no-unused-vars */
 export interface WorkspaceSnapshot {
   readonly workspace: Workspace;
   readonly apps: readonly CatalogApp[];
@@ -275,8 +326,23 @@ function sameSourceIdentity(a: SourceRecord, b: SourceRecord): boolean {
 }
 /* eslint-disable @typescript-eslint/require-await -- Atomic memory operations contain no await; async converts validation/CAS errors to rejections. */
 export class MemoryGatewayStore
-  implements GatewayStore, SourceStore, ArtifactStore, DeploymentStore
+  implements GatewayStore, WorkspaceMemberStore, SourceStore, ArtifactStore, DeploymentStore
 {
+  /* eslint-disable @typescript-eslint/no-unused-vars -- P15-07 stubs; remove with the stubs. */
+  // P15-07 stubs: replace with real implementations (see the P15-07 plan).
+  public putMember(_value: MemberWrite, _expected: number | null): Promise<WorkspaceMember> {
+    return notImplemented("MemoryGatewayStore.putMember");
+  }
+  public memberBySubject(_w: string, _i: string, _s: string): Promise<WorkspaceMember | null> {
+    return notImplemented("MemoryGatewayStore.memberBySubject");
+  }
+  public memberByEmail(_w: string, _i: string, _e: string): Promise<WorkspaceMember | null> {
+    return notImplemented("MemoryGatewayStore.memberByEmail");
+  }
+  public listMembers(_w: string): Promise<readonly WorkspaceMember[]> {
+    return notImplemented("MemoryGatewayStore.listMembers");
+  }
+  /* eslint-enable @typescript-eslint/no-unused-vars */
   private sources = new Map<string, SourceRecord>();
   private artifacts = new Map<string, ArtifactRecord>();
   private workspaces = new Map<string, Workspace>();
@@ -887,8 +953,23 @@ export class MemoryGatewayStore
 /* eslint-enable @typescript-eslint/require-await */
 /** Platform database only. Migrations must be invoked separately using the maintenance role. */
 export class PostgresGatewayStore
-  implements GatewayStore, SourceStore, ArtifactStore, DeploymentStore
+  implements GatewayStore, WorkspaceMemberStore, SourceStore, ArtifactStore, DeploymentStore
 {
+  /* eslint-disable @typescript-eslint/no-unused-vars -- P15-07 stubs; remove with the stubs. */
+  // P15-07 stubs: replace with real implementations (see the P15-07 plan).
+  public putMember(_value: MemberWrite, _expected: number | null): Promise<WorkspaceMember> {
+    return notImplemented("PostgresGatewayStore.putMember");
+  }
+  public memberBySubject(_w: string, _i: string, _s: string): Promise<WorkspaceMember | null> {
+    return notImplemented("PostgresGatewayStore.memberBySubject");
+  }
+  public memberByEmail(_w: string, _i: string, _e: string): Promise<WorkspaceMember | null> {
+    return notImplemented("PostgresGatewayStore.memberByEmail");
+  }
+  public listMembers(_w: string): Promise<readonly WorkspaceMember[]> {
+    return notImplemented("PostgresGatewayStore.listMembers");
+  }
+  /* eslint-enable @typescript-eslint/no-unused-vars */
   private readonly pool: Pool;
   private closing?: Promise<void>;
   public constructor(

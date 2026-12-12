@@ -2,7 +2,13 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { UnauthenticatedError, ForbiddenError, type Principal } from "@embody/core";
 import { hasPermission } from "@embody/cloud-contracts";
 import { AuthChain, createGateway, type GatewayOptions, type RegisteredApp } from "./index.js";
-import { credentialHash, type GatewayStore, type WorkspaceCredential } from "./store.js";
+import {
+  credentialHash,
+  type GatewayStore,
+  type WorkspaceCredential,
+  type WorkspaceMemberStore,
+} from "./store.js";
+import type { WorkspaceOAuthOptions } from "./oauth.js";
 import { publicSigningKeys } from "./identity.js";
 import { publicEndpointFetch } from "./safe-fetch.js";
 import { jsonLineAuditSink } from "./dispatch.js";
@@ -31,6 +37,13 @@ export interface WorkspaceGatewayOptions extends Omit<
   readonly sources?: SourceAdmissionOptions;
   /** M12 deployment submission/status/cancel and app status routes; absent means not served. */
   readonly deployments?: DeploymentRouteOptions;
+  /**
+   * P15-07 OAuth sign-in for `/w/:workspace/*` routes; absent means keys only and no challenge.
+   * Requires a member store (`members`, or a `store` that implements `WorkspaceMemberStore`).
+   */
+  readonly oauth?: WorkspaceOAuthOptions;
+  /** Member records for OAuth callers; defaults to `store` when it implements them. */
+  readonly members?: WorkspaceMemberStore;
 }
 /** No positive cache: every new request authenticates and reads the authoritative catalog.
  * ALS snapshots are private to the request, not mutable shared per-workspace registry state.
