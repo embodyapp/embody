@@ -393,46 +393,23 @@ export class MemoryGatewayStore implements GatewayStore { /* constructor({ works
 
 ## Stage 4 — chat products
 
-### P15-07: OAuth resource server per workspace
+### P15-07: OAuth sign-in for the hosted workspace gateway
 
-**Packages:** `@embody/gateway`, `apps/gateway`, docs.
+**Packages:** `@embody/gateway`, `apps/gateway`, docs. Design: [ADR 0006 Amendment 3](../adr/0006-central-mcp-gateway.md); implementation plan: [p15-07-oauth-gateway-plan.md](p15-07-oauth-gateway-plan.md). Slice 0 (sign-in provider trial) is done with WorkOS AuthKit ([MCP client support](../guides/mcp-client-support.md)).
 
-#### Changes
+#### Changes (implemented)
 
-- `GatewayOptions.publicUrl: string` (required when OAuth is configured) used to build absolute resource URLs behind proxies.
-- `OrgAuthConfig`:
-
-```ts
-export interface OrgAuthConfig {
-  readonly issuer: string;
-  readonly jwksUrl?: string;
-  readonly audience?: string;                 // default: `${publicUrl}${orgPrefix}/mcp`
-  readonly algorithms?: readonly string[];    // default ["RS256", "ES256"]
-  readonly claims?: {                          // defaults shown
-    readonly actorId?: string;                 // "sub"
-    readonly roles?: string;                   // "roles"
-    readonly scopes?: string;                  // "scope" (space-delimited) or array claim
-  };
-  readonly scopeMap: Readonly<Record<string, readonly string[]>>; // OAuth scope or role → Embody scope patterns
-  readonly supportedScopes?: readonly string[]; // advertised in metadata, default Object.keys(scopeMap)
-}
-```
-
-  Principals from OAuth tokens: `orgId` = the URL's workspace (never from the token alone; the token's issuer must be that workspace's issuer), `actorType: "human"` (then delegated by P15-06 on MCP), scopes = union of `scopeMap` entries for granted scopes and roles.
-- Effect-aware scope patterns: `scopeAllows(principal, appId, target, effect)` accepts `@read` (any read target, all apps) and `<app>:@read`. Before issuing the gateway token, the gateway **expands** effect patterns into concrete per-target scopes for the target app, so app hosts' kernels need no change.
-- Routes:
-  - `GET /.well-known/oauth-protected-resource/w/:workspace/mcp` (RFC 9728 path form) and, when `defaultWorkspace` is set, `GET /.well-known/oauth-protected-resource/mcp`: `{ resource, authorization_servers: [issuer], scopes_supported, bearer_methods_supported: ["header"] }`.
-  - MCP routes: missing or invalid token → `401` with `WWW-Authenticate: Bearer resource_metadata="<url>", scope="<supported>"`. Insufficient scope on a call → MCP tool error **and**, for the HTTP request, `403` with `WWW-Authenticate: Bearer error="insufficient_scope", scope="<needed>"` when the whole request is unauthorized.
-  - Audience check: token `aud` must contain the org's audience.
-- The auth chain per workspace: OAuth provider for that workspace first, then API keys (unchanged).
-- `apps/gateway`: env `GATEWAY_PUBLIC_URL`, `GATEWAY_OIDC_ISSUER`, `GATEWAY_OIDC_AUDIENCE`, `GATEWAY_OIDC_SCOPE_MAP` (JSON).
+- One issuer for every workspace. `createWorkspaceGateway({ oauth: { publicUrl, issuer, jwksUrl?, scopes?, fetch?, clockToleranceSeconds? }, members? })`; the replaced per-workspace `OrgAuthConfig` and `GATEWAY_OIDC_*` design is dropped.
+- Resource identifier `<publicUrl>/w/<workspace>`; the workspace comes from the URL and the token `aud` must contain it. Asymmetric algorithms only; issuer, signature, expiry and subject verified statelessly (discovery and JWKS cached).
+- Access is by membership: `WorkspaceMemberStore` (memory and PostgreSQL table `embody_platform_members`), invited by email, linked on first verified sign-in through the issuer's userinfo, read on every request, revoked flag. Only `app-caller` grants apply over OAuth.
+- Routes: `GET /.well-known/oauth-protected-resource/w/:workspace` and `.../mcp` (RFC 9728); `401` with `WWW-Authenticate: Bearer resource_metadata=..., scope=...` on `/w/:workspace/*`.
+- Read-only connections: token scope `apps:read` without `apps:call` sees only read-effect actions (replaces the `@read` effect-scope expansion).
+- Attribution: human principal with opaque `usr_` actor id, delegated on MCP with the OAuth client as `client`.
+- `apps/gateway` env: `GATEWAY_PUBLIC_URL`, `GATEWAY_OAUTH_ISSUER`, `GATEWAY_OAUTH_JWKS_URL`, `GATEWAY_OAUTH_SCOPES`. Operator commands: `scripts/workspace-members.mjs`.
 
 #### Tests
 
-- Metadata JSON matches RFC 9728 fields; URLs absolute and correct behind a `publicUrl` with a path.
-- Challenges: no token, malformed token, wrong issuer, wrong audience, expired, another workspace's issuer → `401` with header; under-scoped → `403` with `insufficient_scope`.
-- `@read` permits list/get, denies create/update/delete; expanded scopes accepted by the real Kanban host kernel.
-- CI: a local test identity provider (choice from P15-00, e.g. a containerized OIDC server) issues tokens; MCP Inspector CLI or SDK client completes the authorization code + PKCE flow in the E2E stack.
+`packages/gateway/test/oauth.test.ts` (helpers, metadata, challenges, linking, membership, read-only, keys unchanged, configuration), `member-store.test.ts` and `postgres-store.test.ts` (member store conformance, schema, grants), `test/verification/workspace-members.test.mjs` (operator commands). A local in-process issuer serves discovery, JWKS and userinfo; no network.
 
 #### Stage 4 exit checklist
 

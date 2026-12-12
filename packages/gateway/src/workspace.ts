@@ -221,7 +221,8 @@ export function createWorkspaceGateway(options: WorkspaceGatewayOptions) {
           (grant) => grant.workspaceId === workspaceId && grant.role === "app-caller",
         );
         const apps = visibleApps(snapshot.apps, grants, workspaceId);
-        const granted = String(claims["scope"] ?? "").split(" ");
+        const scopeClaim = claims["scope"];
+        const granted = typeof scopeClaim === "string" ? scopeClaim.split(" ") : [];
         const readOnly = granted.includes("apps:read") && !granted.includes("apps:call");
         const label = oauthClientLabel(claims as { azp?: unknown; client_id?: unknown });
         const principal: Principal = {
