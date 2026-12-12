@@ -1,0 +1,264 @@
+# Declarative apps: developer experience plan
+
+**Status: proposed.** Written against `main` at `d1bf54e`, using the Kanban and CRM apps in the `embody-apps` repository as evidence.
+
+**Related:** [Spec 02](../specs/02-plugin-microkernel-spi.md), [Spec 03](../specs/03-dynamic-entity-engine.md), [Spec 07](../specs/07-developer-tooling-testing.md), [ADR 0005](../adr/0005-generative-ui-presentation.md), [Mechanical safety guide](../guides/04-mechanical-safety-guardrails.md).
+
+---
+
+## 1. Goal
+
+**An Embody app is its plugin declarations and nothing else.** A developer declares entities, their rules, the views humans need and the few actions that hold real domain logic. Everything else (host startup, UI, bundling, local gateway, validation boilerplate, framework conformance tests) comes from Embody.
+
+Any non-domain code an app has to write is a framework gap. The app should not work around it; it should be reported and closed in Embody.
+
+### 1.1 Success measure
+
+**Non-declarative lines per app:** custom action handlers, hooks, custom views, scripts and glue, excluding entity schemas and declarative configuration. Embody reports this number (§8) and every reference app has a budget.
+
+| App | Today (approx.) | Target |
+| --- | --- | --- |
+| Kanban | ~2,510 lines outside tests: ~890 domain + ~1,360 UI and CSS + ~260 glue and scripts, plus ~920 test lines | ~150 lines, almost all entity declarations |
+| CRM | ~1,070 lines outside tests: ~410 domain + ~590 UI and CSS + ~70 glue, plus ~340 test lines | ~120 lines |
+
+The targets are estimates. Milestone D1 (§10) checks them by rewriting Kanban against the proposed API before any framework work is merged.
+
+## 2. Evidence: what apps write today
+
+Both apps were written separately and both rebuilt the same things. Each row is a pattern found in app code that is not specific to the app's domain.
+
+| Pattern | Kanban | CRM | Closed by |
+| --- | --- | --- | --- |
+| Casting `ctx.entities` to typed stores | `stores()`, `records()` | `entity()` in `shared.ts` | §4.1 |
+| `z.preprocess` defaults so generated patches do not reset omitted fields | `defaulted()`, `withDefault()` | yes | §4.2 |
+| "Referenced record must exist in this org" | `requireReference()` | `reference()` | §4.3 |
+| Restrict or forbid deletion | `beforeDelete` hooks, owner check | `noDelete()` | §4.3, §4.8 |
+| Dependency and hierarchy cycle checks | `validateTask()` graph walk | — | §4.3 (helper) |
+| Fields required in a given state, allowed transitions | `moveTask`, cancellation reason | `stage` rules in `sales.ts` | §4.4 |
+| Optimistic concurrency with a revision | `revision`, `expected()` | `revision` | §4.5 |
+| Append-only, attributed, sequenced history | comments, activity | activities, engagements | §4.6 |
+| Archive instead of delete; block edits while archived | `archived`, `boardOpen()` | `archived` accounts | §4.7 |
+| Manual ordering | `rank()`, `moveCard`, `moveList` | — | §4.9 |
+| Reading every page of a bounded set | `allRecords()`, `projectTasks()` | yes | §4.10 |
+| Hand-written HTML, CSS, drag and drop, icons | `workspace-ui.ts`, `board-drag.ts`, theme CSS | `crm-ui.ts`, CSS | §5 |
+| Building GenUI documents and payload bindings by hand | `presentation/*`, `bindings.ts` | `presentation.ts` | §5 |
+| Bundling the UI with esbuild and a CSP | `build-presentation.mjs` | same script | §5.4 |
+| Host startup | `src/index.ts` | `src/index.ts` | §7 |
+| Local gateway for several apps | `local-gateway.mjs`, `dev-gateway.mjs` | relies on Kanban's | §7 |
+| Hand-listed `callableTargets` | `embody.config.ts` | `embody.config.ts` | §5.3 |
+| Tests of framework behavior (host, references, policies) | `host.test.ts`, `gateway.integration.ts` | `host.test.ts` | §8 |
+| Per-user preferences, comments, activity logs | `preference`, `comment`, `activity` entities | activities | §6 |
+| A document describing framework internals the app depends on | `docs/framework-contracts.md` | — | §9 |
+
+## 3. Design rules
+
+1. **Declarations compile to existing mechanisms.** Every new declarative key compiles to the hooks, actions and policies the microkernel already runs. The kernel gains no new execution semantics, only less code to write. Hooks remain the escape hatch.
+2. **Promotion rule.** A pattern becomes a declaration or a first-party plugin only when at least two apps have written it by hand and a third, different kind of app would plausibly need it. Until then it lives as an opt-in helper.
+3. **No ORM drift.** A new entity key must remove code from at least two real apps. Querying, joins and reporting stay out of scope.
+4. **Agents first.** Every declaration also improves what agents see: generated tool descriptions, input schemas and veto messages come from the same declarations.
+5. **Defaults over configuration.** An app with only entities is a working app with tools, CLI, views and tests.
+
+## 4. Declarative entities (`@embody/core`)
+
+The target shape of an entity definition. Every key is optional.
+
+```ts
+card: defineEntity({
+  schema: z.object({
+    listId: ref('list'),
+    title: z.string().min(1),
+    blockerIds: refs('card').default([]),
+    status: z.enum(['todo', 'doing', 'done', 'canceled']).default('todo'),
+    cancellationReason: z.string().nullable().default(null),
+  }),
+  display: { title: 'title' },
+  ordered: { within: 'listId' },
+  concurrency: 'revision',
+  archivable: true,
+  states: {
+    field: 'status',
+    transitions: { todo: ['doing', 'canceled'], doing: ['todo', 'done', 'canceled'], done: ['doing'], canceled: ['todo'] },
+    requires: { canceled: ['cancellationReason'] },
+    clears: { todo: ['cancellationReason'] },
+  },
+  policy: { delete: { actorType: 'human', role: 'owner' } },
+}),
+```
+
+### 4.1 Typed entity accessors
+
+`ctx.entities` is inferred from the plugin's own entities and from the entities of plugins it `dependsOn`. `definePlugin` threads the types into action handlers and hooks. Apps never cast.
+
+### 4.2 Defaults that do not leak into patches
+
+Generated `update` input strips schema defaults: an omitted field in a patch keeps its stored value. Plain `.default()` becomes correct, and the `z.preprocess` workaround and its regression test are deleted from apps.
+
+### 4.3 References
+
+- `ref('entity')` and `refs('entity')` mark fields as references. Cross-plugin form: `ref('plugin.entity')`.
+- On create and update, core checks each referenced record exists in the caller's org, with a standard veto message naming the field.
+- `onDelete: 'restrict' | 'cascade' | 'nullify'` per reference, default `restrict`. Deletes check incoming references through the declared indexes.
+- References are indexed automatically.
+- Not promoted (rule 2): graph constraints such as acyclicity. They ship as a helper, `assertAcyclic(store, { field, from })`, for use in a hook.
+
+### 4.4 States
+
+`states` replaces the transition table in the [safety guide](../guides/04-mechanical-safety-guardrails.md#state-machine-invariants) and both apps' status hooks.
+
+- `transitions`: allowed moves. Others are vetoed with a standard message.
+- `requires`: fields that must be non-empty in a state (CRM's stage rules, Kanban's cancellation reason).
+- `clears`: fields reset when entering a state.
+- `initial`: allowed creation states.
+- Core generates a `<entity>.transition` action with `{ id, to, expectedRevision?, ...requiredFields }`, so agents get one clear tool per state machine instead of a generic update.
+- Conditions beyond field presence stay in hooks.
+
+### 4.5 Concurrency
+
+`concurrency: 'revision'` adds a server-owned `revision` to the record envelope, `expectedRevision` to generated update, transition and move inputs, and a standard "changed since you read it" veto. Apps stop declaring and checking revisions.
+
+### 4.6 History entities
+
+```ts
+comment: defineEntity({ schema: z.object({ cardId: ref('card'), body: z.string().min(1) }), history: { on: 'cardId' } }),
+```
+
+`history` means append-only (update and delete are vetoed), attributed (`authorId` and `authorType` from the principal, never from input) and sequenced per parent (server-assigned `sequence`, default sort ascending). Input schemas omit the server-owned fields.
+
+### 4.7 Archiving
+
+`archivable: true` adds `archived` to the envelope, generated `archive` and `restore` actions, and excludes archived records from `list` unless asked. `archivable: { locksChildren: true }` vetoes writes to records that reference an archived parent.
+
+### 4.8 Policy
+
+Declarative checks on generated actions:
+
+```ts
+policy: { delete: 'never' | { actorType?: 'human' | 'agent', role?: string }, update: ..., transition: { to: { won: { role: 'sales-lead' } } } }
+```
+
+These compile to the existing policy and veto mechanism, and appear in tool descriptions so agents know the rule before they try.
+
+### 4.9 Ordering
+
+`ordered: { within: field }` adds a server-owned `position`, appends new records at the end, sorts lists by position, and generates `<entity>.move({ id, beforeId, <within>? })` with fractional ranks and automatic rebalancing. Kanban needs it; CRM does not, so it stays small and optional.
+
+### 4.10 Bounded full reads
+
+`store.listAll(filter, { max })` returns every matching record or vetoes with a standard message when there are more than `max`. It replaces each app's paging loop.
+
+## 5. Views from declarations (`@embody/genui`)
+
+### 5.1 Default views
+
+Every entity gets a list view, a detail view and create/edit forms, built from its schema, `display` hints, references (shown as names, picked from the referenced entity), states (shown as a badge plus transition buttons) and history entities (shown as a timeline on the parent). An app with no `views` key still has a usable human UI.
+
+### 5.2 Collection views
+
+One configurable view replaces the Kanban board and the CRM pipeline:
+
+```ts
+views: {
+  board: collection({ entity: 'card', groupBy: 'listId', layout: 'columns' }),
+  pipeline: collection({ entity: 'opportunity', groupBy: 'stage', layout: 'columns' }),
+  cards: collection({ entity: 'card', layout: 'table', columns: ['title', 'status', 'due'] }),
+}
+```
+
+- `layout`: `columns`, `table` or `list`.
+- `groupBy` over a reference shows the referenced records as groups; over a `states` field it shows each state.
+- Moving an item between groups calls the generated `move` (ordered entities), `transition` (states) or `update`. Required fields open a form before the move.
+- Optional `card` hints: `title`, `subtitle`, `badges`, `meta`.
+
+### 5.3 Inferred bindings and targets
+
+The framework derives callable targets and payload bindings from the view declaration and the actions it uses. `callableTargets` and hand-written binding walkers go away.
+
+### 5.4 Theming and custom views
+
+- Theme comes from a design-system package passed to `defineApp`, not per-app CSS.
+- `kind: 'custom'` stays for genuinely new interactions. `embody build` bundles it, inlines it and writes the CSP. Apps never write a bundler script.
+
+## 6. Reusable plugins
+
+### 6.1 Composition
+
+A plugin can attach to another plugin's entity:
+
+```ts
+plugins: [tracker, comments({ on: ['tracker.card'] }), activityLog({ on: ['tracker.card', 'tracker.list'] }), preferences()]
+```
+
+An attaching plugin declares the entities it adds (with a reference to the target), the hooks it needs on the target and the view fragments it contributes to the target's detail view. Attachments are resolved at boot and appear in the manifest.
+
+### 6.2 First-party plugins
+
+Shipped as `@embody/plugins/*`, each built on §4 only:
+
+| Plugin | Replaces |
+| --- | --- |
+| `comments` | Kanban comments, comment hooks, `commentCount` |
+| `activityLog` | Kanban activity, CRM activities: records changes from after-hooks |
+| `preferences` | Kanban per-user settings |
+| `labels` | Kanban labels and label filters |
+| `attachments` | Kanban link attachments |
+| `checklists` | Kanban checklists |
+
+A first-party plugin follows rule 2: it exists because at least two apps need it, or because it is a widely used building block for business apps.
+
+## 7. CLI and conventions (`@embody/cli`)
+
+- **One dependency.** Apps depend on `embody`, which re-exports core, host, genui and the CLI.
+- **No entry file.** `embody start` replaces `src/index.ts`. `embody dev` loads `embody.config.ts` directly, with no build step.
+- **Inferred configuration.** App ID, port and database path have defaults; `defineApp({ plugins, views })` is enough.
+- **Workspace dev.** `embody dev` at a workspace root starts the local gateway and every app in the workspace, with separate databases and generated local credentials. It replaces the apps' local gateway scripts.
+- **Client setup.** `embody mcp-config <client>` prints the configuration for a supported MCP client.
+- **Previews.** `embody preview <view>` renders a view with fixture or seed data.
+- **Build and deploy.** `embody build` produces the deployable app, including GenUI bundles and the Dockerfile.
+
+The resulting app layout:
+
+```text
+apps/kanban/
+  embody.config.ts   # defineApp({ plugins, views })
+  src/tracker.ts     # entities and the few real actions
+  package.json       # one dependency: embody
+```
+
+## 8. Generated tests and `embody check`
+
+- **Conformance tests.** `embody test` generates tests from declarations: every allowed and forbidden transition, required fields per state, reference existence and delete behavior, revision conflicts, history append-only rules, policies by actor and role, ordering moves. Apps write tests only for custom actions and hooks.
+- **`embody check`** reports non-declarative lines per app (§1.1), lists custom hooks that duplicate a declaration (for example a hook that checks a referenced record exists), and fails when an app exceeds its configured budget.
+
+## 9. Documentation contract
+
+Behavior apps depend on (ID generation, transactions, pagination, filtering, hook payloads) becomes documented, versioned framework contract in the specs, with tests in Embody. Apps no longer keep their own copy of framework internals.
+
+## 10. Milestones
+
+Each milestone ends when its exit criteria hold for both reference apps.
+
+| # | Milestone | Scope | Exit criteria |
+| --- | --- | --- | --- |
+| D1 | API proof | Rewrite Kanban's tracker and the CRM sales plugin against the proposed §4 API in a branch, with the API stubbed over today's hooks | Both rewrites type-check and pass their existing behavior tests; line counts confirm or revise §1.1 |
+| D2 | Declarative entities | §4.1–§4.10 in core | Apps delete `stores()`/`entity()` casts, `defaulted()`, `reference()`, revision checks, status hooks and paging loops |
+| D3 | CLI and conventions | §7 | Apps have no `src/index.ts`, no scripts directory and one Embody dependency |
+| D4 | Reusable plugins | §6 | Kanban's comments, activity and preferences, and CRM's activities, use first-party plugins |
+| D5 | Views | §5 | Kanban board and CRM pipeline are `collection` views; app CSS, UI scripts, bundler scripts and binding code are deleted |
+| D6 | Tests and check | §8, §9 | Framework-behavior tests removed from apps; `embody check` runs in CI with budgets from §1.1 |
+
+D2 and D3 are independent and can run in parallel. D5 depends on D2 (states, ordering, references) for its move semantics.
+
+## 11. Non-goals
+
+- Queries beyond equality filters, joins, aggregation or reporting.
+- A visual app builder.
+- Replacing hooks or custom actions. They remain for real domain logic.
+- Changing storage, the gateway protocol or authentication.
+
+## 12. Open questions
+
+1. **Entity envelope or schema fields.** Should `revision`, `position`, `archived` and history fields live in the record envelope (cleaner, invisible to schemas) or as generated schema fields (visible to filters and indexes today)? This affects storage and filtering.
+2. **Migration for existing data.** How do existing records gain `position`, `revision` and `sequence` when an app adopts a declaration?
+3. **Cross-plugin references and app boundaries.** `ref('plugin.entity')` works inside one app. References across apps through the gateway are out of scope here; confirm that is acceptable.
+4. **Default views and agents.** Should default views be returned from generated `get` and `list` actions automatically, or only when an app declares views?
+5. **Third app for validation.** Which non-board, non-CRM app (approvals, email automation) validates the promotion rule before D5?
