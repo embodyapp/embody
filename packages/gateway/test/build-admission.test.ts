@@ -32,13 +32,13 @@ const pin = (n: string) => `sha256:${createHash("sha256").update(n).digest("hex"
 const sha = (bytes: string | Uint8Array) =>
   `sha256:${createHash("sha256").update(bytes).digest("hex")}`;
 const recipe: BuildRecipeConfig = {
-  project: "<project>",
+  project: "example-project",
   region: "us-central1",
-  builderServiceAccount: "embody-builder@<project>.iam.gserviceaccount.com",
-  builderImage: `us-central1-docker.pkg.dev/<project>/platform/builder@${pin("builder")}`,
+  builderServiceAccount: "embody-builder@example-project.iam.gserviceaccount.com",
+  builderImage: `us-central1-docker.pkg.dev/example-project/platform/builder@${pin("builder")}`,
   dockerImage: `gcr.io/cloud-builders/docker@${pin("docker")}`,
   runtimeImage: `docker.io/library/node:24-bookworm-slim@${pin("node")}`,
-  imageRepository: "us-central1-docker.pkg.dev/<project>/builds",
+  imageRepository: "us-central1-docker.pkg.dev/example-project/builds",
   outputBucket: "embody-build-outputs",
   logsBucket: "embody-build-logs",
 };
@@ -211,10 +211,10 @@ describe("M11 build plan (trusted recipe, no customer Dockerfile)", () => {
       recipe.dockerImage,
     ]);
     expect(plan.image).toBe(
-      "us-central1-docker.pkg.dev/<project>/builds/ws_build00001/app_build00001:art_build00001",
+      "us-central1-docker.pkg.dev/example-project/builds/ws_build00001/app_build00001:art_build00001",
     );
     expect(plan.config.serviceAccount).toBe(
-      `projects/<project>/serviceAccounts/${recipe.builderServiceAccount}`,
+      `projects/example-project/serviceAccounts/${recipe.builderServiceAccount}`,
     );
     expect(plan.config.options.logging).toBe("GCS_ONLY");
     expect(plan.config.timeout).toBe(`${BUILD_RECIPE.maxBuildSeconds}s`);
@@ -234,7 +234,7 @@ describe("M11 build plan (trusted recipe, no customer Dockerfile)", () => {
     });
     expect(other.configDigest).toBe(plan.configDigest);
     for (const unpinned of [
-      { builderImage: "us-central1-docker.pkg.dev/<project>/platform/builder:latest" },
+      { builderImage: "us-central1-docker.pkg.dev/example-project/platform/builder:latest" },
       { runtimeImage: "node:24" },
       { dockerImage: "gcr.io/cloud-builders/docker" },
       { builderServiceAccount: "user@example.com" },
@@ -289,7 +289,7 @@ describe("M11 admission decisions", () => {
     const record = await buildOnce(f);
     expect(record.state).toBe("admitted");
     expect(record.imageReference).toMatch(
-      /^us-central1-docker\.pkg\.dev\/<project>\/builds\/ws_build00001\/app_build00001@sha256:[a-f0-9]{64}$/,
+      /^us-central1-docker\.pkg\.dev\/example-project\/builds\/ws_build00001\/app_build00001@sha256:[a-f0-9]{64}$/,
     );
     expect(record.manifest).toMatchObject({
       profile: "request-only-v1",
@@ -540,7 +540,7 @@ describe("M11 admission decisions", () => {
       },
       {
         ...build.config,
-        images: ["us-central1-docker.pkg.dev/<project>/builds/ws_x/app_x:art_x"],
+        images: ["us-central1-docker.pkg.dev/example-project/builds/ws_x/app_x:art_x"],
       },
       { ...build.config, timeout: "86400s" },
     ]) {
@@ -814,7 +814,7 @@ describe("M11 review regressions (B1, B2, findings 1, 5, 6, 7, 8)", () => {
         imageDigest: digest,
         recipe: BUILD_RECIPE.id,
         configDigest: pin("config"),
-        image: `us-central1-docker.pkg.dev/<project>/builds/ws_build00001/app_build00001:art_build${String(n).padStart(5, "0")}`,
+        image: `us-central1-docker.pkg.dev/example-project/builds/ws_build00001/app_build00001:art_build${String(n).padStart(5, "0")}`,
         outputPrefix: `builds/ws_build00001/app_build00001/art_build${String(n).padStart(5, "0")}/`,
         logsBucket: `gs://embody-build-logs/logs/ws_build00001/app_build00001/art_build${String(n).padStart(5, "0")}`,
         createdAt: t0.toISOString(),
@@ -927,18 +927,18 @@ describe("M11 provider adapters (request shape only; not provider evidence)", ()
     });
     expect(await provider.submit(plan.config)).toEqual({ buildId: "0b1c2d3e-aaaa" });
     expect(calls[0]!.url).toBe(
-      "https://cloudbuild.googleapis.com/v1/projects/<project>/locations/us-central1/builds",
+      "https://cloudbuild.googleapis.com/v1/projects/example-project/locations/us-central1/builds",
     );
     expect(calls[0]!.init.redirect).toBe("error");
     await provider.deleteImage("ws_build00001/app_build00001", pin("img"));
     expect(calls[1]!.url).toBe(
-      `https://artifactregistry.googleapis.com/v1/projects/<project>/locations/us-central1/repositories/builds/packages/ws_build00001%2Fapp_build00001/versions/${encodeURIComponent(pin("img"))}?force=true`,
+      `https://artifactregistry.googleapis.com/v1/projects/example-project/locations/us-central1/repositories/builds/packages/ws_build00001%2Fapp_build00001/versions/${encodeURIComponent(pin("img"))}?force=true`,
     );
     await expect(provider.deleteImage("../other", pin("img"))).rejects.toThrow();
     // Deletes are operations: a failed one is an error, not a deletion.
     const op = (done: boolean, error?: unknown) =>
       Response.json({
-        name: "projects/<project>/locations/us-central1/operations/op-1",
+        name: "projects/example-project/locations/us-central1/operations/op-1",
         done,
         ...(error ? { error } : {}),
       });

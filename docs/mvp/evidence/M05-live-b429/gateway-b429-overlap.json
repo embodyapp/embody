@@ -1,47 +1,47 @@
 {
-  "execution": "projects/<project>/locations/us-central1/jobs/embody-test-m05-gateway-probe/executions/embody-test-m05-gateway-probe-4kxsl",
-  "image": "us-central1-docker.pkg.dev/<project>/embody-test-m05-images/fixture@sha256:09b29ab7b5c15adbf90ef7cc6377fdbd52c6965538d9936086a5af901f106f10",
+  "execution": "projects/<project>/locations/<region>/jobs/embody-test-m05-gateway-probe/executions/embody-test-m05-gateway-probe-4kxsl",
+  "image": "<registry>/embody-test-m05-images/fixture@sha256:09b29ab7b5c15adbf90ef7cc6377fdbd52c6965538d9936086a5af901f106f10",
   "serviceAccount": "embody-test-m05-gateway@<project>.iam.gserviceaccount.com",
   "inventory": [
     {
-      "name": "projects/<project>/locations/us-central1/services/embody-test-m05-gateway",
+      "name": "projects/<project>/locations/<region>/services/embody-test-m05-gateway",
       "uri": "https://embody-test-m05-gateway-<run-hash>-uc.a.run.app",
       "ingress": "INGRESS_TRAFFIC_ALL",
       "revisions": [
         {
-          "name": "projects/<project>/locations/us-central1/services/embody-test-m05-gateway/revisions/embody-test-m05-gateway-00037-rvs",
-          "image": "us-central1-docker.pkg.dev/<project>/embody-test-m05-images/fixture@sha256:dc38bd42de9398b5ad2ccc230f7f8a9461c4887fd6bc2826f566691b4b6028f4",
+          "name": "projects/<project>/locations/<region>/services/embody-test-m05-gateway/revisions/embody-test-m05-gateway-00037-rvs",
+          "image": "<registry>/embody-test-m05-images/fixture@sha256:dc38bd42de9398b5ad2ccc230f7f8a9461c4887fd6bc2826f566691b4b6028f4",
           "percent": 50,
           "uri": "https://m05a---embody-test-m05-gateway-<run-hash>-uc.a.run.app"
         },
         {
-          "name": "projects/<project>/locations/us-central1/services/embody-test-m05-gateway/revisions/embody-test-m05-gateway-00038-fgx",
-          "image": "us-central1-docker.pkg.dev/<project>/embody-test-m05-images/fixture@sha256:dc38bd42de9398b5ad2ccc230f7f8a9461c4887fd6bc2826f566691b4b6028f4",
+          "name": "projects/<project>/locations/<region>/services/embody-test-m05-gateway/revisions/embody-test-m05-gateway-00038-fgx",
+          "image": "<registry>/embody-test-m05-images/fixture@sha256:dc38bd42de9398b5ad2ccc230f7f8a9461c4887fd6bc2826f566691b4b6028f4",
           "percent": 50,
           "uri": "https://m05b---embody-test-m05-gateway-<run-hash>-uc.a.run.app"
         }
       ]
     },
     {
-      "name": "projects/<project>/locations/us-central1/services/embody-test-m05-app-9e72f4f958d2",
+      "name": "projects/<project>/locations/<region>/services/embody-test-m05-app-9e72f4f958d2",
       "uri": "https://embody-test-m05-app-9e72f4f958d2-<run-hash>-uc.a.run.app",
       "ingress": "INGRESS_TRAFFIC_INTERNAL_ONLY",
       "revisions": [
         {
-          "name": "projects/<project>/locations/us-central1/services/embody-test-m05-app-9e72f4f958d2/revisions/embody-test-m05-app-9e72f4f958d2-00017-drm",
-          "image": "us-central1-docker.pkg.dev/<project>/embody-test-m05-images/fixture@sha256:dc38bd42de9398b5ad2ccc230f7f8a9461c4887fd6bc2826f566691b4b6028f4",
+          "name": "projects/<project>/locations/<region>/services/embody-test-m05-app-9e72f4f958d2/revisions/embody-test-m05-app-9e72f4f958d2-00017-drm",
+          "image": "<registry>/embody-test-m05-images/fixture@sha256:dc38bd42de9398b5ad2ccc230f7f8a9461c4887fd6bc2826f566691b4b6028f4",
           "percent": 100
         }
       ]
     },
     {
-      "name": "projects/<project>/locations/us-central1/services/embody-test-m05-app-49e66a4013de",
+      "name": "projects/<project>/locations/<region>/services/embody-test-m05-app-49e66a4013de",
       "uri": "https://embody-test-m05-app-49e66a4013de-<run-hash>-uc.a.run.app",
       "ingress": "INGRESS_TRAFFIC_INTERNAL_ONLY",
       "revisions": [
         {
-          "name": "projects/<project>/locations/us-central1/services/embody-test-m05-app-49e66a4013de/revisions/embody-test-m05-app-49e66a4013de-00013-5fk",
-          "image": "us-central1-docker.pkg.dev/<project>/embody-test-m05-images/fixture@sha256:dc38bd42de9398b5ad2ccc230f7f8a9461c4887fd6bc2826f566691b4b6028f4",
+          "name": "projects/<project>/locations/<region>/services/embody-test-m05-app-49e66a4013de/revisions/embody-test-m05-app-49e66a4013de-00013-5fk",
+          "image": "<registry>/embody-test-m05-images/fixture@sha256:dc38bd42de9398b5ad2ccc230f7f8a9461c4887fd6bc2826f566691b4b6028f4",
           "percent": 100
         }
       ]
@@ -49,44 +49,44 @@
   ],
   "finalInventory": [
     {
-      "name": "projects/<project>/locations/us-central1/services/embody-test-m05-gateway",
+      "name": "projects/<project>/locations/<region>/services/embody-test-m05-gateway",
       "uri": "https://embody-test-m05-gateway-<run-hash>-uc.a.run.app",
       "ingress": "INGRESS_TRAFFIC_ALL",
       "revisions": [
         {
-          "name": "projects/<project>/locations/us-central1/services/embody-test-m05-gateway/revisions/embody-test-m05-gateway-00037-rvs",
-          "image": "us-central1-docker.pkg.dev/<project>/embody-test-m05-images/fixture@sha256:dc38bd42de9398b5ad2ccc230f7f8a9461c4887fd6bc2826f566691b4b6028f4",
+          "name": "projects/<project>/locations/<region>/services/embody-test-m05-gateway/revisions/embody-test-m05-gateway-00037-rvs",
+          "image": "<registry>/embody-test-m05-images/fixture@sha256:dc38bd42de9398b5ad2ccc230f7f8a9461c4887fd6bc2826f566691b4b6028f4",
           "percent": 50,
           "uri": "https://m05a---embody-test-m05-gateway-<run-hash>-uc.a.run.app"
         },
         {
-          "name": "projects/<project>/locations/us-central1/services/embody-test-m05-gateway/revisions/embody-test-m05-gateway-00038-fgx",
-          "image": "us-central1-docker.pkg.dev/<project>/embody-test-m05-images/fixture@sha256:dc38bd42de9398b5ad2ccc230f7f8a9461c4887fd6bc2826f566691b4b6028f4",
+          "name": "projects/<project>/locations/<region>/services/embody-test-m05-gateway/revisions/embody-test-m05-gateway-00038-fgx",
+          "image": "<registry>/embody-test-m05-images/fixture@sha256:dc38bd42de9398b5ad2ccc230f7f8a9461c4887fd6bc2826f566691b4b6028f4",
           "percent": 50,
           "uri": "https://m05b---embody-test-m05-gateway-<run-hash>-uc.a.run.app"
         }
       ]
     },
     {
-      "name": "projects/<project>/locations/us-central1/services/embody-test-m05-app-9e72f4f958d2",
+      "name": "projects/<project>/locations/<region>/services/embody-test-m05-app-9e72f4f958d2",
       "uri": "https://embody-test-m05-app-9e72f4f958d2-<run-hash>-uc.a.run.app",
       "ingress": "INGRESS_TRAFFIC_INTERNAL_ONLY",
       "revisions": [
         {
-          "name": "projects/<project>/locations/us-central1/services/embody-test-m05-app-9e72f4f958d2/revisions/embody-test-m05-app-9e72f4f958d2-00017-drm",
-          "image": "us-central1-docker.pkg.dev/<project>/embody-test-m05-images/fixture@sha256:dc38bd42de9398b5ad2ccc230f7f8a9461c4887fd6bc2826f566691b4b6028f4",
+          "name": "projects/<project>/locations/<region>/services/embody-test-m05-app-9e72f4f958d2/revisions/embody-test-m05-app-9e72f4f958d2-00017-drm",
+          "image": "<registry>/embody-test-m05-images/fixture@sha256:dc38bd42de9398b5ad2ccc230f7f8a9461c4887fd6bc2826f566691b4b6028f4",
           "percent": 100
         }
       ]
     },
     {
-      "name": "projects/<project>/locations/us-central1/services/embody-test-m05-app-49e66a4013de",
+      "name": "projects/<project>/locations/<region>/services/embody-test-m05-app-49e66a4013de",
       "uri": "https://embody-test-m05-app-49e66a4013de-<run-hash>-uc.a.run.app",
       "ingress": "INGRESS_TRAFFIC_INTERNAL_ONLY",
       "revisions": [
         {
-          "name": "projects/<project>/locations/us-central1/services/embody-test-m05-app-49e66a4013de/revisions/embody-test-m05-app-49e66a4013de-00013-5fk",
-          "image": "us-central1-docker.pkg.dev/<project>/embody-test-m05-images/fixture@sha256:dc38bd42de9398b5ad2ccc230f7f8a9461c4887fd6bc2826f566691b4b6028f4",
+          "name": "projects/<project>/locations/<region>/services/embody-test-m05-app-49e66a4013de/revisions/embody-test-m05-app-49e66a4013de-00013-5fk",
+          "image": "<registry>/embody-test-m05-images/fixture@sha256:dc38bd42de9398b5ad2ccc230f7f8a9461c4887fd6bc2826f566691b4b6028f4",
           "percent": 100
         }
       ]

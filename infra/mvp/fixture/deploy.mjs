@@ -1,6 +1,6 @@
 // Operator-only bounded fixture orchestration. No credentials in output/config/state.
 import { setTimeout as delay } from "node:timers/promises";
-import { operator, loadPrivate, savePrivate } from "./bootstrap.mjs";
+import { cloudProject, operator, loadPrivate, savePrivate, fixtureIssuer } from "./bootstrap.mjs";
 import { createCloudRunAppProvisioner } from "../provider/cloud-run.mjs";
 import { PostgresGatewayStore } from "../../../packages/gateway/dist/index.js";
 import { Kernel } from "../../../packages/core/dist/index.js";
@@ -10,8 +10,8 @@ import { assertImageSource, immutableLeaf, servingInventory } from "./inventory.
 const { fetch, AbortSignal } = globalThis;
 let stage = "admission";
 async function main() {
+  const approvedProject = cloudProject();
   if (
-    process.env.EMBODY_MVP_CLOUD_PROJECT !== "<project>" ||
     process.env.EMBODY_MVP_CLOUD_BUDGET_APPROVED !== "true" ||
     process.env.EMBODY_MVP_CLOUD_BUDGET_USD !== "10"
   )
@@ -19,12 +19,13 @@ async function main() {
   const data = await loadPrivate(),
     { api, token } = await operator();
   const { project, prefix, region } = data;
-  const image = process.env.EMBODY_M05_IMAGE,
-    candidateSha = process.env.EMBODY_M05_SHA;
+  if (project !== approvedProject) throw new Error("Fixture state belongs to another project");
+  const image = process.env.EMBODY_M05_IMAGE ?? "",
+    candidateSha = process.env.EMBODY_M05_SHA,
+    imagePrefix = `${region}-docker.pkg.dev/${project}/${prefix}-images/fixture@sha256:`;
   if (
-    !/^us-central1-docker\.pkg\.dev\/<project>\/embody-test-m05-images\/fixture@sha256:[a-f0-9]{64}$/.test(
-      image ?? "",
-    ) ||
+    !image.startsWith(imagePrefix) ||
+    !/^[a-f0-9]{64}$/.test(image.slice(imagePrefix.length)) ||
     !/^[a-f0-9]{40}$/.test(candidateSha ?? "")
   )
     throw new Error("Immutable image/source required");
@@ -54,7 +55,7 @@ async function main() {
     },
   });
   await api(`${projectUrl}:setIamPolicy`, "POST", { policy });
-  const issuer = "https://<project>.m05.gateway";
+  const issuer = fixtureIssuer(project);
   const env = (phase) => [
     { name: "NODE_ENV", value: "production" },
     { name: "GATEWAY_PROFILE", value: "hosted" },

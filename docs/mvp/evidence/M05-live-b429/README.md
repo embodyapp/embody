@@ -11,7 +11,7 @@ Approved dedicated fixture: `<project>`, `us-central1`, `embody-test-m05`, inven
 
 Build input was `git archive b429a0a5ae05ce4239f4b0bee13f9f843d83e530`, extracted into `/tmp/embody-m05-build24`, not the working tree. `Dockerfile.m05` built linux/amd64 with that source argument; deploy checks the OCI revision label. The immutable root image is:
 
-`us-central1-docker.pkg.dev/<project>/embody-test-m05-images/fixture@sha256:09b29ab7b5c15adbf90ef7cc6377fdbd52c6965538d9936086a5af901f106f10`
+`<registry>/embody-test-m05-images/fixture@sha256:09b29ab7b5c15adbf90ef7cc6377fdbd52c6965538d9936086a5af901f106f10`
 
 Cloud Run serving revisions resolve to the linux/amd64 leaf:
 
