@@ -140,7 +140,8 @@ export function createWorkspaceGateway(options: WorkspaceGatewayOptions) {
     admission: options.store,
     fetch: options.fetch ?? publicEndpointFetch,
     audit: options.audit ?? jsonLineAuditSink(),
-    mcp: { actor: "agent-on-behalf" },
+    // Callers may choose the MCP session mode (GenUI resources need "stateful"); attribution stays agent-on-behalf.
+    mcp: { ...options.mcp, actor: "agent-on-behalf" },
     environment: "production",
     catalogMaxAgeSeconds: 0,
     discoverUnavailable: true,
