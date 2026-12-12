@@ -38,7 +38,7 @@ All gateway code (the library, the hosted gateway service, its control-plane dat
 
 ## Keeping deployment identifiers private
 
-Both repos are public. The operator's cloud identifiers are: GCP project, region in a deployment context, Cloud Run service and service-account names, Artifact Registry paths, the public gateway URL, the demo workspace ID, and the JWT issuer when it equals a service name. Rules for every phase:
+`embody` is public. `embody-apps` is private today, but its gateway code moves into `embody`, and the owner wants these identifiers kept out of both. The operator's cloud identifiers are: GCP project, region in a deployment context, Cloud Run service and service-account names, Artifact Registry paths, the public gateway URL, the demo workspace ID, and the JWT issuer when it equals a service name. Rules for every phase:
 
 1. **No defaults in code.** Scripts and runtime config read these from env, or from a Secret Manager secret, and fail when one is missing. A generic issuer default (for example `embody-gateway`) is fine. A service name is not.
 2. **Values live outside git.** An ignored `apps/gateway/deploy/.env.deploy` (and the app-repo equivalent) on the operator's machine. Only `.env.example` with placeholders is committed.
@@ -53,12 +53,15 @@ Existing history keeps the old names. What makes them actually private is option
 Each phase ends in a merged PR and a working live gateway. Phases 1–3 do not touch production.
 
 ### Phase 0 — Land OAuth in `embody-apps` first, then freeze (owner decision: option 1)
-1. The in-flight P15-07 OAuth work finishes where it is: `feat/gateway-oauth` in `embody-apps`. Its uncommitted changes (26 files: `apps/gateway/src`, gateway scripts, `packages/platform`, `apps/admin` publish/workspace) are committed first, then reviewed, merged and deployed per that branch's upgrade plan. Consolidation does not touch those files until it lands.
+1. Done 2026-12-12 (`embody-apps` #4). The in-flight P15-07 OAuth work finishes where it is: `feat/gateway-oauth` in `embody-apps`. Its uncommitted changes (26 files: `apps/gateway/src`, gateway scripts, `packages/platform`, `apps/admin` publish/workspace) are committed first, then reviewed, merged and deployed per that branch's upgrade plan. Consolidation does not touch those files until it lands.
 2. `release-0/tolerant-tables` (2177e0d): finish it as part of the OAuth rollout if Release 0 is still the rollback path, otherwise drop it.
 3. After OAuth lands, the freeze starts: no new gateway changes in `embody-apps`. New gateway work goes to `embody`.
 4. Confirm that `feat/hosted-gateway`, `feat/admin-web-cloud` and `feat/admin-data-target` have nothing outside `origin/main` (checked 2026-12-12: all 0 ahead), then mark the `embody-apps-hosted` and old `embody-apps` checkouts for removal. Their ignored env files stay out of git. Only the values the new deploy env needs are copied to the operator's private env file or Secret Manager.
 
 ### Phase 0b — Scrub identifiers from `embody-apps` (½ day, right after OAuth lands)
+
+Done 2026-12-13: `embody` #80 and `embody-apps` #6 (after #5, which scrubbed what OAuth #4 added). The `PRIVATE_IDENTIFIERS` secret is set in both repos and the guard runs in CI. Deploy scripts now read the target (`GCP_PROJECT`, `GCP_REGION`, `GATEWAY_SERVICE`, `GATEWAY_SERVICE_ACCOUNT`, `ADMIN_SERVICE`, `ARTIFACT_REGISTRY`, `GATEWAY_JWT_ISSUER`) from the operator's env file.
+
 A small PR to `embody-apps` that applies the identifier rules to the current files, so they leave the public tree before consolidation starts. As of 2026-12-12 there are about 25 affected files:
 - Deploy scripts with hardcoded project, region, service, service-account and registry values: `apps/gateway/scripts/deploy.mjs`, `deploy-apps.mjs` and `release-images.mjs`.
 - The public gateway URL: `scripts/seed-cross-app-demo.mjs` and `apps/gateway/scripts/verify-brand.mjs`.
