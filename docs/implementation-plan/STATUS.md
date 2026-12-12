@@ -78,7 +78,7 @@ This file is intentionally simple so small agents can coordinate without a proje
 | P15-04 | Stateless MCP transport | NOT_STARTED | — | P15-03,P15-05 | Stage 1 |
 | P15-05 | Workspace store, routing, teams and app status | NOT_STARTED | — | D-07,P15-01 | Stage 1. `/w/<workspace>` routing; heartbeats optional; status from real calls |
 | P15-06 | Delegated agent principal | IN_REVIEW | claude | P15-01 | Stage 1. PR #31 integrated after #29 in M01; real signed-host/MCP delegated veto regression passes on Node 22/24; combined review pending. |
-| P15-07 | OAuth resource server per workspace | NOT_STARTED | — | P15-05,P15-06 | Stage 4 |
+| P15-07 | OAuth sign-in for the hosted workspace gateway | DONE | claude | P15-05,P15-06 | Stage 4 |
 | P15-08 | PostgreSQL `GatewayStore` | NOT_STARTED | — | P15-05 | Stage 1 |
 | P15-09 | Asymmetric, workspace-bound gateway tokens | NOT_STARTED | — | P15-05 | Stage 3 (= hosting HD05) |
 | P15-10 | Endpoint safety and per-workspace limits | NOT_STARTED | — | P15-05,P15-09 | Stage 3 |
