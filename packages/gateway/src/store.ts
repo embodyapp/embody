@@ -292,8 +292,7 @@ function validateMember(value: MemberWrite): MemberWrite {
     value.email.length > 254 ||
     value.email !== value.email.trim().toLowerCase() ||
     !/^[^\s@]+@[^\s@]+$/.test(value.email) ||
-    typeof value.revoked !== "boolean" ||
-    !Array.isArray(value.grants)
+    typeof value.revoked !== "boolean"
   )
     throw new BadRequestError("Invalid member record");
   for (const grant of value.grants) {

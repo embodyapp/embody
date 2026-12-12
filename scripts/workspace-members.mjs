@@ -109,7 +109,8 @@ export async function runMembersCommand(argv, { store, issuer, print }) {
 
 /** @param {{ revision: number }} member */
 function withoutRevision(member) {
-  const { revision: _revision, ...rest } = member;
+  const rest = { ...member };
+  delete rest.revision;
   return rest;
 }
 
