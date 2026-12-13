@@ -186,7 +186,15 @@ export async function startLocalGateway(options: LocalGatewayOptions): Promise<L
     actorId: "local-owner",
     actorType: "human",
     roles: ["owner"],
-    scopes: loaded.map((app) => `${app.appId}:*`),
+    // The gateway checks the app scope, each app's kernel its plugin scopes.
+    scopes: [
+      ...new Set(
+        loaded.flatMap((app) => [
+          `${app.appId}:*`,
+          ...app.plugins.map((plugin) => `${plugin.id}:*`),
+        ]),
+      ),
+    ],
   };
   const endpoint = (appId: string) => `http://127.0.0.1:${ports.get(appId)!}`;
   const gateway = createGateway({

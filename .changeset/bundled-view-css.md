@@ -11,3 +11,5 @@
 The `embody` package re-exports each `@embody/genui/<subpath>` as `embody/genui/<subpath>`, so browser code of an app with a single Embody dependency can import GenUI without the server-side root.
 
 `withGenUi` accepts an app without `appId` (taken from `package.json` when the host resolves the app); `compileGenUiManifest` needs it and says so.
+
+The local gateway's owner credential now also holds each app's plugin scopes, so apps whose plugin IDs differ from their app ID work behind `embody dev` at a workspace root.

@@ -148,6 +148,8 @@ it("embody dev at a workspace root serves every app behind a local gateway with 
   await writeApp(join(root, "apps", "tasks"), "tasks", {
     config: `, port: ${await freePort()}, sqlitePath: "data/tasks.sqlite"`,
   });
+  // A plugin ID that differs from the app ID: the owner needs both scopes.
+  await writePlugin(join(root, "apps", "tasks"), "todo", "hello tasks");
   await writeApp(join(root, "apps", "ignored"), "ignored");
   await mkdir(join(root, "apps", "not-an-app"));
   expect(await workspaceApps(root)).toEqual([
@@ -226,7 +228,7 @@ it("embody dev at a workspace root serves every app behind a local gateway with 
   );
   try {
     const tools = (await client.listTools()).tools.map((tool) => tool.name);
-    expect(tools).toEqual(expect.arrayContaining(["notes__notes_ping", "tasks__tasks_ping"]));
+    expect(tools).toEqual(expect.arrayContaining(["notes__notes_ping", "tasks__todo_ping"]));
     const result = await client.callTool({ name: "notes__notes_ping", arguments: {} });
     expect(JSON.stringify(result.content)).toContain("hello notes");
 
