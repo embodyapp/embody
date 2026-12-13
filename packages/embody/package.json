@@ -33,6 +33,10 @@
     "./cli": {
       "types": "./dist/cli.d.ts",
       "import": "./dist/cli.js"
+    },
+    "./plugins": {
+      "types": "./dist/plugins.d.ts",
+      "import": "./dist/plugins.js"
     }
   },
   "scripts": {
@@ -52,6 +56,7 @@
     "@embody/core": "workspace:*",
     "@embody/genui": "workspace:*",
     "@embody/host": "workspace:*",
+    "@embody/plugins": "workspace:*",
     "@embody/testing": "workspace:*"
   },
   "devDependencies": {

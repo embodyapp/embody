@@ -180,6 +180,8 @@ The framework derives callable targets and payload bindings from the view declar
 
 ## 6. Reusable plugins
 
+**Status (D4): implemented** as `@embody/plugins` (also `embody/plugins`). Attachment needed no new kernel mechanism: an attaching plugin declares entities with `ref('plugin.entity', { onDelete: 'cascade' })` to its targets, registers ordinary hooks on the targets' hook keys and `dependsOn` the targets' plugins. Attachments therefore appear in the manifest as references (no new manifest field, so existing gateways accept these apps). View fragments come from D5: the default detail view shows every entity that references the record.
+
 ### 6.1 Composition
 
 A plugin can attach to another plugin's entity:
@@ -202,6 +204,8 @@ Shipped as `@embody/plugins/*`, each built on §4 only:
 | `labels` | Kanban labels and label filters |
 | `attachments` | Kanban link attachments |
 | `checklists` | Kanban checklists |
+
+What shipped differs from the table in two places: `comments` adds one `<entity>Comment` entity per target (a reference points at one entity), and nothing maintains a `commentCount` on the target; count with `list` instead. `activityLog` refuses hand-written entries by tracking its own hook writes, and `preferences` refuses generated writes the same way, so callers use `preferences.set`. Generated `list` and `get` on `preference` still return every person's settings; settings are not secret, but a per-caller read policy would need a new declaration.
 
 A first-party plugin follows rule 2: it exists because at least two apps need it, or because it is a widely used building block for business apps.
 
@@ -251,7 +255,7 @@ Each milestone ends when its exit criteria hold for both reference apps.
 | D1 | API proof | Rewrite Kanban's tracker and the CRM sales plugin against the proposed §4 API in a branch, with the API stubbed over today's hooks | Both rewrites type-check and pass their existing behavior tests; line counts confirm or revise §1.1 |
 | D2 | Declarative entities (**implemented in core**; app migration pending) | §4.1–§4.10 in core | Apps delete `stores()`/`entity()` casts, `defaulted()`, `reference()`, revision checks, status hooks and paging loops |
 | D3 | CLI and conventions (**implemented in the CLI, host and scaffold**; app migration pending) | §7 | Apps have no `src/index.ts`, no scripts directory and one Embody dependency |
-| D4 | Reusable plugins | §6 | Kanban's comments, activity and preferences, and CRM's activities, use first-party plugins |
+| D4 | Reusable plugins (**implemented in `@embody/plugins`**; app migration pending) | §6 | Kanban's comments, activity and preferences, and CRM's activities, use first-party plugins |
 | D5 | Views | §5 | Kanban board and CRM pipeline are `collection` views; app CSS, UI scripts, bundler scripts and binding code are deleted |
 | D6 | Tests and check | §8, §9 | Framework-behavior tests removed from apps; `embody check` runs in CI with budgets from §1.1 |
 

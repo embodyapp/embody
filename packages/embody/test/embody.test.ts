@@ -4,12 +4,14 @@ import { expect, it } from "vitest";
 import * as embody from "../src/index.js";
 import * as cli from "../src/cli.js";
 import * as testing from "../src/testing.js";
+import * as plugins from "../src/plugins.js";
 
 it("re-exports core, host and GenUI from one entry point", () => {
   for (const name of ["definePlugin", "z", "defineApp", "runApp", "defineView"])
     expect(embody).toHaveProperty(name);
   expect(testing).toHaveProperty("createTestHarness");
   expect(cli).toHaveProperty("startApp");
+  expect(plugins).toHaveProperty("comments");
 });
 
 it("ships the embody command", async () => {

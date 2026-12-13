@@ -12,6 +12,7 @@
       "@embody/gateway",
       "@embody/host",
       "@embody/mcp",
+      "@embody/plugins",
       "@embody/storage",
       "@embody/testing"
     ]

@@ -263,6 +263,9 @@ importers:
       '@embody/host':
         specifier: workspace:*
         version: link:../host
+      '@embody/plugins':
+        specifier: workspace:*
+        version: link:../plugins
       '@embody/testing':
         specifier: workspace:*
         version: link:../testing
@@ -425,6 +428,22 @@ importers:
         specifier: 1.32.1
         version: 1.32.1(supports-color@8.1.1)(zod@4.6.7)
     devDependencies:
+      '@types/node':
+        specifier: ^22.20.1
+        version: 22.20.1
+      vitest:
+        specifier: ^4.1.11
+        version: 4.1.11(@types/node@22.20.1)(vite@8.2.2(@types/node@22.20.1)(esbuild@0.28.2)(jiti@2.7.0)(yaml@2.9.0))
+
+  packages/plugins:
+    dependencies:
+      '@embody/core':
+        specifier: workspace:*
+        version: link:../core
+    devDependencies:
+      '@embody/testing':
+        specifier: workspace:*
+        version: link:../testing
       '@types/node':
         specifier: ^22.20.1
         version: 22.20.1
