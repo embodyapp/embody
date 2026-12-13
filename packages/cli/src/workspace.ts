@@ -127,6 +127,13 @@ export interface LocalGatewayOptions {
   readonly gatewayPort?: number;
   /** First port for apps that do not declare one; default gateway port + 1. */
   readonly basePort?: number;
+  /**
+   * Per-app port and SQLite file, by app ID, replacing the app's own (for tests and side-by-side
+   * runs that must not touch an app's usual port or database).
+   */
+  readonly overrides?: Readonly<
+    Record<string, { readonly port?: number; readonly sqlitePath?: string }>
+  >;
 }
 
 /**
@@ -138,8 +145,15 @@ export async function startLocalGateway(options: LocalGatewayOptions): Promise<L
     await import("@embody/gateway");
   const gatewayPort = options.gatewayPort ?? DEV_GATEWAY_PORT;
   const loaded: LoadedApp[] = [];
-  for (const config of options.configs)
-    loaded.push(await loadApp(config, { defaultSqlitePath: DEV_SQLITE_PATH }));
+  for (const config of options.configs) {
+    const app = await loadApp(config, { defaultSqlitePath: DEV_SQLITE_PATH });
+    const override = options.overrides?.[app.appId];
+    loaded.push({
+      ...app,
+      ...(override?.port === undefined ? {} : { port: override.port }),
+      ...(override?.sqlitePath === undefined ? {} : { sqlitePath: resolve(override.sqlitePath) }),
+    });
+  }
   const seen = new Map<string, string>();
   for (const app of loaded) {
     const prior = seen.get(app.appId);
@@ -172,7 +186,15 @@ export async function startLocalGateway(options: LocalGatewayOptions): Promise<L
     actorId: "local-owner",
     actorType: "human",
     roles: ["owner"],
-    scopes: loaded.map((app) => `${app.appId}:*`),
+    // The gateway checks the app scope, each app's kernel its plugin scopes.
+    scopes: [
+      ...new Set(
+        loaded.flatMap((app) => [
+          `${app.appId}:*`,
+          ...app.plugins.map((plugin) => `${plugin.id}:*`),
+        ]),
+      ),
+    ],
   };
   const endpoint = (appId: string) => `http://127.0.0.1:${ports.get(appId)!}`;
   const gateway = createGateway({
@@ -248,10 +270,16 @@ export async function startLocalGateway(options: LocalGatewayOptions): Promise<L
         if (stopped) return;
         const current = apps.get(appId);
         if (current === undefined) throw new Error(`Unknown app ${appId}`);
-        const next = await loadApp(current.configPath, {
+        const reloaded = await loadApp(current.configPath, {
           reload: true,
           defaultSqlitePath: DEV_SQLITE_PATH,
         });
+        // A reload keeps the port and database the app started with.
+        const next = {
+          ...reloaded,
+          ...(current.port === undefined ? {} : { port: current.port }),
+          ...(current.sqlitePath === undefined ? {} : { sqlitePath: current.sqlitePath }),
+        };
         if (next.appId !== appId)
           throw new Error(`Changing the app ID (${appId} → ${next.appId}) needs a restart`);
         await runtimes.get(appId)?.stop();

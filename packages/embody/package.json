@@ -37,6 +37,50 @@
     "./plugins": {
       "types": "./dist/plugins.d.ts",
       "import": "./dist/plugins.js"
+    },
+    "./genui/document": {
+      "types": "./dist/genui/document.d.ts",
+      "import": "./dist/genui/document.js"
+    },
+    "./genui/text": {
+      "types": "./dist/genui/text.d.ts",
+      "import": "./dist/genui/text.js"
+    },
+    "./genui/session": {
+      "types": "./dist/genui/session.d.ts",
+      "import": "./dist/genui/session.js"
+    },
+    "./genui/web": {
+      "types": "./dist/genui/web.d.ts",
+      "import": "./dist/genui/web.js"
+    },
+    "./genui/app-runtime": {
+      "types": "./dist/genui/app-runtime.d.ts",
+      "import": "./dist/genui/app-runtime.js"
+    },
+    "./genui/apps": {
+      "types": "./dist/genui/apps.d.ts",
+      "import": "./dist/genui/apps.js"
+    },
+    "./genui/renderer": {
+      "types": "./dist/genui/renderer.d.ts",
+      "import": "./dist/genui/renderer.js"
+    },
+    "./genui/controller": {
+      "types": "./dist/genui/controller.d.ts",
+      "import": "./dist/genui/controller.js"
+    },
+    "./genui/payload": {
+      "types": "./dist/genui/payload.d.ts",
+      "import": "./dist/genui/payload.js"
+    },
+    "./genui/browser": {
+      "types": "./dist/genui/browser.d.ts",
+      "import": "./dist/genui/browser.js"
+    },
+    "./genui/client": {
+      "types": "./dist/genui/client.d.ts",
+      "import": "./dist/genui/client.js"
     }
   },
   "scripts": {

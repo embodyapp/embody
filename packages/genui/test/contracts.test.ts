@@ -64,6 +64,16 @@ function unsafeWithGenUi(definition: unknown) {
 }
 
 describe("GenUI contracts", () => {
+  it("accepts an app whose ID comes from package.json, and needs it only to compile", () => {
+    const { appId: _omitted, ...withoutId } = app();
+    void _omitted;
+    const configured = withGenUi(withoutId, definition());
+    expect(() => compileGenUiManifest(configured)).toThrow(/resolveAppDefinition/);
+    expect(
+      compileGenUiManifest({ ...configured, appId: "kanban" }).views?.["board"]?.resourceUri,
+    ).toBe("ui://kanban/board@1.0.0");
+  });
+
   it("binds a typed action output to an immutable view and enriches its manifest", () => {
     const configured = withGenUi(app(), definition());
     const base = compileManifest(configured.plugins);

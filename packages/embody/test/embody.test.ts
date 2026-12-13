@@ -14,6 +14,13 @@ it("re-exports core, host and GenUI from one entry point", () => {
   expect(plugins).toHaveProperty("comments");
 });
 
+it("re-exports each GenUI subpath for browser bundles", async () => {
+  const document = await import("embody/genui/document");
+  const payload = await import("embody/genui/payload");
+  expect(document).toHaveProperty("parseGenUiDocument");
+  expect(payload).toHaveProperty("resolveGenUiPayload");
+});
+
 it("ships the embody command", async () => {
   const { stdout } = await promisify(execFile)(
     process.execPath,

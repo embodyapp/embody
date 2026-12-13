@@ -108,7 +108,8 @@ export interface GenUiDefinition<
 }
 
 interface GenUiAppLike {
-  readonly appId: string;
+  /** Optional until the host resolves it from package.json (`resolveAppDefinition`). */
+  readonly appId?: string;
   readonly plugins: readonly EmbodyPlugin[];
 }
 
@@ -207,10 +208,15 @@ export function compileGenUiManifest(
   baseManifest: AppManifest = compileManifest(app.plugins),
 ): AppManifest {
   validateDefinition(app, app.genui);
+  const appId = app.appId;
+  if (appId === undefined)
+    throw new Error(
+      "GenUI needs the app ID: resolve the app definition first (resolveAppDefinition)",
+    );
   const views = Object.fromEntries(
     Object.entries(app.genui.views)
       .sort(([left], [right]) => left.localeCompare(right))
-      .map(([id, view]) => [id, viewManifest(app.appId, id, view)]),
+      .map(([id, view]) => [id, viewManifest(appId, id, view)]),
   );
   const bindings = app.genui.actions;
   const actions = Object.fromEntries(
@@ -287,7 +293,8 @@ function viewManifest(appId: string, id: string, view: GenUiViewDefinition): Vie
 }
 
 function validateDefinition(app: GenUiAppLike, definition: GenUiDefinition): void {
-  if (!appIdPattern.test(app.appId)) throw new Error("GenUI app ID is invalid");
+  if (app.appId !== undefined && !appIdPattern.test(app.appId))
+    throw new Error("GenUI app ID is invalid");
   const entries = Object.entries(definition.views);
   if (entries.length === 0 || entries.length > GENUI_MAX_VIEWS)
     throw new Error(`GenUI must define between 1 and ${GENUI_MAX_VIEWS} views`);

@@ -148,6 +148,8 @@ it("embody dev at a workspace root serves every app behind a local gateway with 
   await writeApp(join(root, "apps", "tasks"), "tasks", {
     config: `, port: ${await freePort()}, sqlitePath: "data/tasks.sqlite"`,
   });
+  // A plugin ID that differs from the app ID: the owner needs both scopes.
+  await writePlugin(join(root, "apps", "tasks"), "todo", "hello tasks");
   await writeApp(join(root, "apps", "ignored"), "ignored");
   await mkdir(join(root, "apps", "not-an-app"));
   expect(await workspaceApps(root)).toEqual([
@@ -226,7 +228,7 @@ it("embody dev at a workspace root serves every app behind a local gateway with 
   );
   try {
     const tools = (await client.listTools()).tools.map((tool) => tool.name);
-    expect(tools).toEqual(expect.arrayContaining(["notes__notes_ping", "tasks__tasks_ping"]));
+    expect(tools).toEqual(expect.arrayContaining(["notes__notes_ping", "tasks__todo_ping"]));
     const result = await client.callTool({ name: "notes__notes_ping", arguments: {} });
     expect(JSON.stringify(result.content)).toContain("hello notes");
 
@@ -288,7 +290,7 @@ it("embody build bundles custom views into hash-pinned HTML, and hosts refuse un
   );
   await writeFile(
     join(root, "embody.config.ts"),
-    `import { definePlugin, z } from "@embody/core";\nimport { defineApp } from "@embody/host";\nimport { bundledView } from "@embody/genui";\nimport plugin from "./src/plugin.js";\n\nexport default {\n  ...defineApp({ plugins: [plugin] }),\n  genui: {\n    views: { board: bundledView({ entry: new URL("./src/board.mjs", import.meta.url), version: "1.0.0", props: z.object({}), fallback: "text", title: "Board" }) },\n    actions: {},\n  },\n};\n`,
+    `import { definePlugin, z } from "@embody/core";\nimport { defineApp } from "@embody/host";\nimport { bundledView } from "@embody/genui";\nimport plugin from "./src/plugin.js";\n\nexport default {\n  ...defineApp({ plugins: [plugin] }),\n  genui: {\n    views: { board: bundledView({ entry: new URL("./src/board.mjs", import.meta.url), version: "1.0.0", props: z.object({}), fallback: "text", title: "Board", css: "main { color: rebeccapurple }" }) },\n    actions: {},\n  },\n};\n`,
   );
   const unbuilt = run(["start"], root, { PORT: "0" });
   await unbuilt.waitFor(/not bundled yet; run embody build/);
@@ -302,6 +304,11 @@ it("embody build bundles custom views into hash-pinned HTML, and hosts refuse un
   const digest = (await import("node:crypto")).createHash("sha256").update(script).digest("base64");
   expect(html).toContain(`script-src 'sha256-${digest}'`);
   expect(script).toContain("Board ready");
+  expect(html).toContain("<style>main { color: rebeccapurple }</style></head>");
+  expect(html).toContain("font-src data:");
+  expect(await readFile(join(root, "dist", "views", "THIRD-PARTY-LICENSES.txt"), "utf8")).not.toBe(
+    "",
+  );
 });
 
 it("embody test runs the conformance checks generated from an app's declarations", async () => {
@@ -384,4 +391,34 @@ it("the CLI loads optional tooling on demand, so its other commands start withou
       );
   for (const lazy of ["@embody/testing", "@embody/gateway", "typescript", "esbuild"])
     expect(imported).not.toContain(lazy);
+});
+
+it("startLocalGateway overrides an app's port and database without touching its own", async () => {
+  const root = await fixture();
+  const declared = await freePort();
+  await writeApp(join(root, "apps", "notes"), "notes", { config: `, port: ${declared}` });
+  const [gatewayPort, port] = [await freePort(), await freePort()];
+  const database = join(root, "override.sqlite");
+  const script = join(root, "start.mjs");
+  await writeFile(
+    script,
+    `import { startLocalGateway } from ${JSON.stringify(join(packageRoot, "dist", "index.js"))};\n` +
+      `const gateway = await startLocalGateway({ configs: [${JSON.stringify(join(root, "apps", "notes", "embody.config.ts"))}], gatewayPort: ${gatewayPort}, overrides: { notes: { port: ${port}, sqlitePath: ${JSON.stringify(database)} } } });\n` +
+      `console.log(JSON.stringify(gateway.apps));\nawait gateway.stop();\n`,
+  );
+  const child = spawn(process.execPath, [script], { cwd: root });
+  let output = "";
+  child.stdout.on("data", (chunk) => (output += String(chunk)));
+  child.stderr.on("data", (chunk) => (output += String(chunk)));
+  const [code] = (await once(child, "exit")) as [number];
+  expect(code, output).toBe(0);
+  expect(JSON.parse(output.trim().split("\n").at(-1)!)).toEqual([
+    expect.objectContaining({
+      appId: "notes",
+      url: `http://127.0.0.1:${port}`,
+      sqlitePath: database,
+    }),
+  ]);
+  expect((await stat(database)).isFile()).toBe(true);
+  await expect(stat(join(root, "apps", "notes", ".embody", "dev.sqlite"))).rejects.toThrow();
 });
