@@ -339,7 +339,7 @@ export function createM13GcpProvider({
       const gatewayUrl = url(context.gatewayService, context.projectNumber);
       const workerUrl = url(context.service, context.projectNumber);
       const env = {
-        GATEWAY_PROFILE: "hosted",
+        GATEWAY_PROFILE: "mvp",
         GATEWAY_SERVICE_ACCOUNT_EMAIL: context.gatewayAccount.email,
         GATEWAY_JWT_ISSUER: gatewayUrl,
         GATEWAY_JWT_KID: signing.kid,

@@ -6,6 +6,20 @@ on:
     branches: [main]
 
 jobs:
+  private-identifiers:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+      # Skips with a notice when the secret is unavailable (forks, PRs without secrets).
+      - run: node scripts/check-private-identifiers.mjs
+        env:
+          PRIVATE_IDENTIFIERS: ${{ secrets.PRIVATE_IDENTIFIERS }}
+
   terraform:
     runs-on: ubuntu-latest
     permissions:
@@ -45,6 +59,46 @@ jobs:
       - run: pnpm build
       - run: pnpm api-report
       - run: pnpm format:check
+
+  # The deployable gateway service (apps/gateway): its PostgreSQL suites on a server of their own
+  # (they create roles and drop schemas), then the gateway image and a container smoke against a
+  # throwaway PostgreSQL. Unit tests run in `quality` with every other package.
+  gateway-service:
+    runs-on: ubuntu-latest
+    env:
+      # Administrator of this job's disposable server; a public fixture value, never a real credential.
+      EMBODY_GATEWAY_TEST_DATABASE_URL: postgresql://postgres:postgres@127.0.0.1:5432/postgres
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_PASSWORD: postgres
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    steps:
+      - uses: actions/checkout@v7
+      - uses: pnpm/action-setup@v6
+        with:
+          version: 11.25.0
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: Gateway service PostgreSQL suites (zero skips)
+        run: pnpm test:gateway-service
+      - name: Gateway image build and container smoke
+        run: pnpm test:gateway-image
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: gateway-service-evidence
+          path: .artifacts/verification/*.json
+          if-no-files-found: error
 
   postgres-matrix:
     runs-on: ubuntu-latest

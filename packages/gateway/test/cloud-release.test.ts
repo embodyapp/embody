@@ -21,9 +21,9 @@ function fakeFetch(answer: (call: Call) => { status: number; body?: unknown }) {
   }) as typeof fetch;
   return { calls, fetcher };
 }
-const image = `us-central1-docker.pkg.dev/<project>/builds/ws/app@sha256:${"a".repeat(64)}`;
+const image = `us-central1-docker.pkg.dev/example-project/builds/ws/app@sha256:${"a".repeat(64)}`;
 const options = (fetcher: typeof fetch) => ({
-  project: "<project>",
+  project: "example-project",
   region: "us-central1",
   projectNumber: "123456789012",
   prefix: "emb",
@@ -34,7 +34,7 @@ const signal = new AbortController().signal;
 const spec = {
   name: "emb-cabc",
   image,
-  serviceAccount: "emb-a1@<project>.iam.gserviceaccount.com",
+  serviceAccount: "emb-a1@example-project.iam.gserviceaccount.com",
   labels: { "embody-platform": "emb", "embody-role": "candidate", "embody-owner": "abc" },
   annotations: { "embody.dev/workspace": "ws_aaaaaaaa" },
   env: [
@@ -42,7 +42,7 @@ const spec = {
     { name: "DATABASE_URL", secret: { secret: "emb-a1-db", version: "latest" } },
   ],
   maxInstances: 3,
-  cloudSqlConnection: "<project>:us-central1:embody",
+  cloudSqlConnection: "example-project:us-central1:embody",
 };
 
 describe("M13 Google Cloud release adapter request shapes", () => {
@@ -53,7 +53,7 @@ describe("M13 Google Cloud release adapter request shapes", () => {
     const [call] = calls;
     expect(call!.method).toBe("POST");
     expect(call!.url).toBe(
-      "https://run.googleapis.com/v2/projects/<project>/locations/us-central1/services?serviceId=emb-cabc",
+      "https://run.googleapis.com/v2/projects/example-project/locations/us-central1/services?serviceId=emb-cabc",
     );
     expect(call!.auth).toBe("Bearer controller-token");
     // eslint-disable-next-line @typescript-eslint/no-explicit-any -- request body under inspection
@@ -70,7 +70,7 @@ describe("M13 Google Cloud release adapter request shapes", () => {
       },
     ]);
     expect(body["template"]["volumes"]).toEqual([
-      { name: "cloudsql", cloudSqlInstance: { instances: ["<project>:us-central1:embody"] } },
+      { name: "cloudsql", cloudSqlInstance: { instances: ["example-project:us-central1:embody"] } },
     ]);
     await expect(
       new GoogleReleaseProvider(options(fetcher)).create(
@@ -83,7 +83,7 @@ describe("M13 Google Cloud release adapter request shapes", () => {
   it("reads readiness from provider conditions and only reports the deterministic endpoint", () => {
     const endpoint = "https://emb-cabc-123456789012.us-central1.run.app";
     const service = {
-      name: "projects/<project>/locations/us-central1/services/emb-cabc",
+      name: "projects/example-project/locations/us-central1/services/emb-cabc",
       urls: [endpoint, "https://emb-cabc-xyz-uc.a.run.app"],
       template: { containers: [{ image }] },
       labels: spec.labels,
@@ -172,14 +172,18 @@ describe("M13 Google Cloud release adapter request shapes", () => {
       accountId: "emb-a1",
       serviceAccount: { displayName: "runtime" },
     });
-    await provider.ensureSecret("emb-a1-db", "emb-a1@<project>.iam.gserviceaccount.com", signal);
+    await provider.ensureSecret(
+      "emb-a1-db",
+      "emb-a1@example-project.iam.gserviceaccount.com",
+      signal,
+    );
     const policy = calls.find((call) => call.url.endsWith("emb-a1-db:setIamPolicy"))!;
     expect(policy.body).toEqual({
       policy: {
         bindings: [
           {
             role: "roles/secretmanager.secretAccessor",
-            members: ["serviceAccount:emb-a1@<project>.iam.gserviceaccount.com"],
+            members: ["serviceAccount:emb-a1@example-project.iam.gserviceaccount.com"],
           },
         ],
       },
@@ -205,13 +209,13 @@ describe("M13 Google Cloud release adapter request shapes", () => {
       return { status: 200, body: policy };
     });
     const provider = new GoogleReleaseProvider({ ...options(fetcher), sqlInstance: "embody" });
-    const email = "emb-a1@<project>.iam.gserviceaccount.com";
+    const email = "emb-a1@example-project.iam.gserviceaccount.com";
     await provider.ensureDatabaseClient(email, signal);
     await provider.ensureDatabaseClient(email, signal);
     const writes = calls.filter((call) => call.url.endsWith(":setIamPolicy"));
     expect(writes).toHaveLength(1);
     expect(writes[0]!.url).toBe(
-      "https://cloudresourcemanager.googleapis.com/v1/projects/<project>:setIamPolicy",
+      "https://cloudresourcemanager.googleapis.com/v1/projects/example-project:setIamPolicy",
     );
     expect(policy).toMatchObject({ etag: "BwX1", version: 3 });
     expect(policy["bindings"]).toEqual([
@@ -223,7 +227,7 @@ describe("M13 Google Cloud release adapter request shapes", () => {
         members: [`serviceAccount:${email}`],
         condition: {
           title: "embody app runtimes: shared instance only",
-          expression: 'resource.name == "projects/<project>/instances/embody"',
+          expression: 'resource.name == "projects/example-project/instances/embody"',
         },
       },
     ]);
@@ -271,8 +275,8 @@ describe("M13 Google Cloud release adapter request shapes", () => {
       return { status: 200, body: policy };
     });
     const provider = new GoogleReleaseProvider({ ...options(fetcher), wakeService: "worker" });
-    await provider.ensureWakeRoute("emb-w1@<project>.iam.gserviceaccount.com", signal);
-    await provider.ensureWakeRoute("emb-w1@<project>.iam.gserviceaccount.com", signal);
+    await provider.ensureWakeRoute("emb-w1@example-project.iam.gserviceaccount.com", signal);
+    await provider.ensureWakeRoute("emb-w1@example-project.iam.gserviceaccount.com", signal);
     expect(calls.filter((call) => call.url.endsWith("services/worker:setIamPolicy"))).toHaveLength(
       1,
     );
@@ -281,7 +285,7 @@ describe("M13 Google Cloud release adapter request shapes", () => {
         role: "roles/run.invoker",
         members: [
           "serviceAccount:i@p",
-          "serviceAccount:emb-w1@<project>.iam.gserviceaccount.com",
+          "serviceAccount:emb-w1@example-project.iam.gserviceaccount.com",
         ],
       },
     ]);
@@ -308,11 +312,11 @@ describe("M13 Google Cloud release adapter request shapes", () => {
     });
     const provider = new GoogleReleaseProvider(options(fetcher));
     expect(await provider.account("emb-a1", signal)).toEqual({
-      email: "emb-a1@<project>.iam.gserviceaccount.com",
+      email: "emb-a1@example-project.iam.gserviceaccount.com",
     });
     expect(await provider.account("missing", signal)).toBeNull();
     expect(provider.queuePath("emb-a1")).toBe(
-      "projects/<project>/locations/us-central1/queues/emb-a1",
+      "projects/example-project/locations/us-central1/queues/emb-a1",
     );
     await provider.grantOnAccount(
       "emb-a1@x",
@@ -361,7 +365,7 @@ describe("M13 Google Cloud release adapter request shapes", () => {
     const claims = {
       iss: "https://accounts.google.com",
       aud: endpoint,
-      email: "ctl@<project>.iam.gserviceaccount.com",
+      email: "ctl@example-project.iam.gserviceaccount.com",
       email_verified: true,
       iat: now,
       exp: now + 3600,
@@ -378,7 +382,7 @@ describe("M13 Google Cloud release adapter request shapes", () => {
       return Promise.resolve(new Response(JSON.stringify(health)));
     }) as typeof fetch;
     const probe = cloudRunHealthProbe({
-      serviceAccountEmail: "ctl@<project>.iam.gserviceaccount.com",
+      serviceAccountEmail: "ctl@example-project.iam.gserviceaccount.com",
       fetch: fetcher,
     });
     expect(await probe.ready(endpoint, signal)).toBe(true);

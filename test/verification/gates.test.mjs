@@ -209,7 +209,7 @@ test("a nonzero test command cannot pass even when its JSON report says success"
   }
 });
 test("cloud gate fails without explicit project, credentials and approved budget", async () => {
-  const directory = await mkdtemp(join(tmpdir(), "<project>-negative-"));
+  const directory = await mkdtemp(join(tmpdir(), "embody-gates-negative-"));
   try {
     const result = spawnSync(process.execPath, ["scripts/test-mvp-cloud.mjs"], {
       cwd: root,
@@ -225,7 +225,7 @@ test("cloud gate fails without explicit project, credentials and approved budget
   }
 });
 test("cloud gate rejects unapproved budget and never returns a placeholder success", async () => {
-  const directory = await mkdtemp(join(tmpdir(), "<project>-budget-"));
+  const directory = await mkdtemp(join(tmpdir(), "embody-gates-budget-"));
   const credential = join(directory, "fixture.json");
   await writeFile(credential, "{}");
   try {

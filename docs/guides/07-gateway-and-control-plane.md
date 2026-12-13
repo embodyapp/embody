@@ -45,7 +45,7 @@ Use the paid hosted service when Embody should operate the control plane. Provis
 
 Use `@embody/gateway` when an organization needs to operate its own control plane. The package exports `createGateway()` and explicit registry, authentication, signing, audit, network-policy, and rate-limit collaborators.
 
-The repository's `apps/gateway` process demonstrates composition for the distributed example environment. It contains example-specific identities and app credentials and is not a generic production configuration. See [Self-hosting the Gateway](../production/07-self-hosting-the-gateway.md).
+The repository's `apps/gateway` process has two profiles: `hosted`, the workspace gateway service with a PostgreSQL platform store and its own image and Cloud Run deploy profile, and `reference`, which demonstrates composition for the distributed example environment with example-specific identities and app credentials. See [Self-hosting the Gateway](../production/07-self-hosting-the-gateway.md).
 
 Both models implement the same registration, catalog, execution, and MCP contracts. Moving an application between compatible gateways should require configuration and credential changes, not business-logic changes.
 

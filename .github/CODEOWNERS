@@ -1,0 +1,3 @@
+# Gateway library, deployable service, and deploy profile (single source of truth).
+/packages/gateway/ @nimrod4278
+/apps/gateway/ @nimrod4278

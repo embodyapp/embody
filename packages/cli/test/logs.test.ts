@@ -65,7 +65,7 @@ async function appHost(logs: MemoryLogProvider, now: () => Date, workspace: () =
     version: "0.1.0",
     log: structuredLogger({
       component: "app",
-      project: "<project>",
+      project: "example-project",
       now,
       write: (line) => logs.ingest(state.service, line),
     }),

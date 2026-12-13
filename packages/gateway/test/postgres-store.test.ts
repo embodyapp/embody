@@ -19,6 +19,7 @@ import { appRecord, credentialInput, storeConformance } from "./store-conformanc
 import { sourceStoreConformance } from "./source-store-conformance.js";
 import { artifactStoreConformance } from "./artifact-store-conformance.js";
 import { deploymentStoreConformance } from "./deployment-store-conformance.js";
+import { memberStoreConformance } from "./member-store-conformance.js";
 import { createSourceArchive } from "@embody/cloud-contracts";
 import { MemorySourceObjectStore } from "../src/index.js";
 const url = process.env["EMBODY_PLATFORM_URL"];
@@ -38,6 +39,9 @@ describe.skipIf(!url)("platform PostgreSQL (mandatory in test:mvp)", () => {
     Promise.resolve(new PostgresGatewayStore(url!)),
   );
   deploymentStoreConformance("real deployment store", () =>
+    Promise.resolve(new PostgresGatewayStore(url!)),
+  );
+  memberStoreConformance("real workspace member store (P15-07)", () =>
     Promise.resolve(new PostgresGatewayStore(url!)),
   );
   it("M10 admits, verifies and persists source identity across store instances", async () => {
@@ -612,7 +616,7 @@ describe.skipIf(!url)("platform PostgreSQL (mandatory in test:mvp)", () => {
       await store.close();
     }
   });
-  it("hosted gateway bootstrap starts from durable data without reference secrets or migrations", async () => {
+  it("MVP platform gateway (mvp profile) bootstrap starts from durable data without reference secrets or migrations", async () => {
     const store = new PostgresGatewayStore(url!);
     const workspace = `ws_${randomUUID().replaceAll("-", "")}`;
     const issued = newCredential(credentialInput(workspace));
@@ -626,7 +630,7 @@ describe.skipIf(!url)("platform PostgreSQL (mandatory in test:mvp)", () => {
       {
         env: {
           ...process.env,
-          GATEWAY_PROFILE: "hosted",
+          GATEWAY_PROFILE: "mvp",
           GATEWAY_PLATFORM_DATABASE_URL: url!,
           GATEWAY_SERVICE_ACCOUNT_EMAIL: "gateway@fixture-project.iam.gserviceaccount.com",
           GATEWAY_JWT_ISSUER: "test",
@@ -642,11 +646,11 @@ describe.skipIf(!url)("platform PostgreSQL (mandatory in test:mvp)", () => {
     const exited = once(child, "exit");
     try {
       const address = await new Promise<string>((resolve, reject) => {
-        const timer = setTimeout(() => reject(new Error("Hosted gateway bootstrap timeout")), 5000);
+        const timer = setTimeout(() => reject(new Error("MVP gateway bootstrap timeout")), 5000);
         let output = "";
         child.stdout.on("data", (chunk) => {
           output += String(chunk);
-          const match = /Gateway listening at (http:\/\/[^\s]+) \(hosted\)/.exec(output);
+          const match = /Gateway listening at (http:\/\/[^\s]+) \(mvp\)/.exec(output);
           if (match?.[1]) {
             clearTimeout(timer);
             resolve(match[1]);
@@ -658,7 +662,7 @@ describe.skipIf(!url)("platform PostgreSQL (mandatory in test:mvp)", () => {
         });
         child.once("exit", () => {
           clearTimeout(timer);
-          reject(new Error("Hosted gateway exited before readiness"));
+          reject(new Error("MVP gateway exited before readiness"));
         });
       });
       expect(await (await fetch(new URL("/health", address))).json()).toEqual({ live: true });
@@ -724,8 +728,8 @@ describe.skipIf(!url)("platform PostgreSQL (mandatory in test:mvp)", () => {
           "SELECT tableowner=current_user AS owned FROM pg_tables WHERE schemaname='public' AND tablename LIKE 'embody_platform_%'",
         )
       ).rows;
-      // M15 added secrets, stops and app deletion receipts to the nine M07–M13 tables.
-      expect(tables).toHaveLength(12);
+      // P15-07 added embody_platform_members (10) and M15 adds secrets, stops and app deletions (13).
+      expect(tables).toHaveLength(13);
       expect(tables.every((row) => !row.owned)).toBe(true);
       await expect(store.migrate()).rejects.toThrow("maintenance authority");
       await expect(
@@ -741,6 +745,90 @@ describe.skipIf(!url)("platform PostgreSQL (mandatory in test:mvp)", () => {
       ).rejects.toMatchObject({ code: "42501" });
     } finally {
       await store.close();
+      await pool.end();
+    }
+  });
+  it("migrates into the pool config's schema, lists credentials there, and never shadows another set", async () => {
+    const migration = process.env["EMBODY_PLATFORM_MIGRATION_URL"]!;
+    const schema = `test_platform_${randomUUID().replaceAll("-", "").slice(0, 12)}`;
+    const shadow = `${schema}_shadow`;
+    const tablesIn = async (name: string) =>
+      (
+        await admin.query<{ n: number }>(
+          "SELECT count(*)::int AS n FROM pg_tables WHERE schemaname=$1 AND tablename LIKE 'embody_platform_%'",
+          [name],
+        )
+      ).rows[0]!.n;
+    const admin = new Pool({ connectionString: migration });
+    const stores: PostgresGatewayStore[] = [];
+    const scopedStore = (searchPath: string) => {
+      const store = new PostgresGatewayStore({
+        connectionString: migration,
+        options: `-c search_path=${searchPath}`,
+      });
+      stores.push(store);
+      return store;
+    };
+    try {
+      await admin.query(`CREATE SCHEMA ${schema}`);
+      await admin.query(`CREATE SCHEMA ${shadow}`);
+      const scoped = scopedStore(schema);
+      await scoped.migrate();
+      await scoped.migrate();
+      expect(await tablesIn(schema)).toBe(13);
+      const workspace = `ws_${randomUUID().replaceAll("-", "")}`;
+      await scoped.createWorkspace(workspace);
+      const issued = newCredential(credentialInput(workspace));
+      await scoped.putCredential(issued.credential, null);
+      expect((await scoped.listCredentials(workspace)).map((c) => c.id)).toEqual([
+        issued.credential.id,
+      ]);
+      expect(
+        (
+          await admin.query(
+            `SELECT 1 FROM ${schema}.embody_platform_credentials WHERE workspace_id=$1`,
+            [workspace],
+          )
+        ).rowCount,
+      ).toBe(1);
+      // A new, empty schema in front of an existing set would hide it from every query.
+      await expect(scopedStore(`${shadow},${schema}`).migrate()).rejects.toThrow(
+        `Platform tables already exist in schema ${schema}`,
+      );
+      // The common case: a new schema such as "$user" in front of the existing public set.
+      await expect(scopedStore(`${shadow},public`).migrate()).rejects.toThrow(
+        "Platform tables already exist in schema public",
+      );
+      expect(await tablesIn(shadow)).toBe(0);
+      await expect(scopedStore("pg_catalog").migrate()).rejects.toThrow("maintenance authority");
+    } finally {
+      await Promise.all(stores.map((store) => store.close()));
+      await admin.query(`DROP SCHEMA IF EXISTS ${shadow} CASCADE`);
+      await admin.query(`DROP SCHEMA IF EXISTS ${schema} CASCADE`);
+      await admin.end();
+    }
+  });
+  it("P15-07 members table: runtime has DML only, subject unique only once linked", async () => {
+    const pool = new Pool({ connectionString: url });
+    try {
+      const privileges = (
+        await pool.query<{ privilege_type: string }>(
+          "SELECT privilege_type FROM information_schema.role_table_grants WHERE grantee=current_user AND table_name='embody_platform_members' ORDER BY privilege_type",
+        )
+      ).rows.map((row) => row.privilege_type);
+      expect(privileges).toEqual(["DELETE", "INSERT", "SELECT", "UPDATE"]);
+      const indexes = (
+        await pool.query<{ indexdef: string }>(
+          "SELECT indexdef FROM pg_indexes WHERE tablename='embody_platform_members'",
+        )
+      ).rows.map((row) => row.indexdef);
+      expect(indexes.some((d) => /UNIQUE.*\(workspace_id, issuer, email\)/.test(d))).toBe(true);
+      expect(
+        indexes.some((d) =>
+          /UNIQUE.*\(workspace_id, issuer, subject\).*WHERE \(subject IS NOT NULL\)/.test(d),
+        ),
+      ).toBe(true);
+    } finally {
       await pool.end();
     }
   });

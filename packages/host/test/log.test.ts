@@ -36,7 +36,7 @@ describe("structuredLogger", () => {
     const out = capture();
     const log = structuredLogger({
       component: "gateway",
-      project: "<project>",
+      project: "example-project",
       write: out.write,
     });
     log.write("ERROR", {
@@ -62,7 +62,7 @@ describe("structuredLogger", () => {
         "embody.workspaceId": "ws_abcdef0123456789",
         "embody.appId": "cards",
       },
-      "logging.googleapis.com/trace": `projects/<project>/traces/${traceId(REQUEST)}`,
+      "logging.googleapis.com/trace": `projects/example-project/traces/${traceId(REQUEST)}`,
     });
     expect(traceId(REQUEST)).toBe("0b6c1e5a3f2d4c1b9a8e7d6c5b4a3f2e");
     expect(traceId("not-a-uuid")).toBeUndefined();

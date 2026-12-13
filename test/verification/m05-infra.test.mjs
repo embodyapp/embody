@@ -9,10 +9,10 @@ import {
 } from "../../infra/mvp/provider/cloud-run.mjs";
 const scope = { workspaceId: "ws_abcdefgh1234", appId: "kanban" };
 const config = {
-  project: "<project>",
+  project: "example-project",
   region: "us-central1",
   prefix: "embody-test-m05",
-  gatewayEmail: "embody-test-m05-gateway@<project>.iam.gserviceaccount.com",
+  gatewayEmail: "embody-test-m05-gateway@example-project.iam.gserviceaccount.com",
   accessToken: () => Promise.resolve("TOKEN_MUST_NOT_LEAK"),
   sleep: () => Promise.resolve(),
 };
@@ -84,7 +84,7 @@ function fixture() {
   return { values, calls, fetcher, provider: createCloudRunAppProvisioner({ ...config, fetcher }) };
 }
 const candidate = {
-  image: `us-central1-docker.pkg.dev/<project>/embody-test-m05-images/app@sha256:${"a".repeat(64)}`,
+  image: `us-central1-docker.pkg.dev/example-project/embody-test-m05-images/app@sha256:${"a".repeat(64)}`,
   issuer: "https://gateway.example",
   jwksUrl: "https://embody-test-m05-gateway-123.us-central1.run.app/.well-known/jwks.json",
   secretVersion: "1",
@@ -185,7 +185,7 @@ test("M05 adapter suppresses provider credential/secret error bodies", async () 
 const command = async (_bin, args) => ({
   stdout:
     args[0] === "projects"
-      ? JSON.stringify({ projectId: "<project>", projectNumber: "123456" })
+      ? JSON.stringify({ projectId: "example-project", projectNumber: "123456" })
       : "TOKEN_MUST_NOT_LEAK",
 });
 const bucket = {
@@ -198,7 +198,7 @@ const bucket = {
   },
   versioning: { enabled: true },
 };
-const approval = { project: "<project>", budget: "10", approved: "true" };
+const approval = { project: "example-project", budget: "10", approved: "true" };
 test("M05 state bootstrap requires approval before commands and refuses foreign/unsafe buckets", async () => {
   await assert.rejects(
     bootstrapState(
@@ -232,7 +232,7 @@ test("M05 state bootstrap creates private versioned GCS bucket and emits no cred
       );
     },
   });
-  assert.equal(result.bucket, "<project>-tfstate-123456");
+  assert.equal(result.bucket, "example-project-tfstate-123456");
   assert.equal(result.prefix, "mvp/m05/foundation");
   assert(!JSON.stringify(result).includes("TOKEN_MUST_NOT_LEAK"));
   const body = JSON.parse(calls[1].options.body);
@@ -361,5 +361,5 @@ test("M09 reuses the state bucket under its own prefix with the $25 qualificatio
     { command, fetcher: () => Promise.resolve(Response.json(bucket)) },
   );
   assert.equal(result.prefix, "mvp/m09/baseline");
-  assert.equal(result.bucket, "<project>-tfstate-123456");
+  assert.equal(result.bucket, "example-project-tfstate-123456");
 });

@@ -1,7 +1,7 @@
 {
   "candidateSha": "b429a0a5ae05ce4239f4b0bee13f9f843d83e530",
-  "image": "us-central1-docker.pkg.dev/<project>/embody-test-m05-images/fixture@sha256:09b29ab7b5c15adbf90ef7cc6377fdbd52c6965538d9936086a5af901f106f10",
-  "leafImage": "us-central1-docker.pkg.dev/<project>/embody-test-m05-images/fixture@sha256:dc38bd42de9398b5ad2ccc230f7f8a9461c4887fd6bc2826f566691b4b6028f4",
+  "image": "<registry>/embody-test-m05-images/fixture@sha256:09b29ab7b5c15adbf90ef7cc6377fdbd52c6965538d9936086a5af901f106f10",
+  "leafImage": "<registry>/embody-test-m05-images/fixture@sha256:dc38bd42de9398b5ad2ccc230f7f8a9461c4887fd6bc2826f566691b4b6028f4",
   "capturedAt": "2026-10-13T11:48:58.528Z",
   "services": [
     {
@@ -26,11 +26,11 @@
         {
           "name": "cloudsql",
           "cloudSqlInstance": {
-            "instances": ["<project>:us-central1:embody-test-m05-postgres"]
+            "instances": ["<project>:<region>:embody-test-m05-postgres"]
           }
         }
       ],
-      "latestReady": "projects/<project>/locations/us-central1/services/embody-test-m05-gateway/revisions/embody-test-m05-gateway-00040-s7t",
+      "latestReady": "projects/<project>/locations/<region>/services/embody-test-m05-gateway/revisions/embody-test-m05-gateway-00040-s7t",
       "traffic": [
         {
           "type": "TRAFFIC_TARGET_ALLOCATION_TYPE_REVISION",
@@ -75,11 +75,11 @@
         {
           "name": "cloudsql",
           "cloudSqlInstance": {
-            "instances": ["<project>:us-central1:embody-test-m05-postgres"]
+            "instances": ["<project>:<region>:embody-test-m05-postgres"]
           }
         }
       ],
-      "latestReady": "projects/<project>/locations/us-central1/services/embody-test-m05-app-9e72f4f958d2/revisions/embody-test-m05-app-9e72f4f958d2-00017-drm",
+      "latestReady": "projects/<project>/locations/<region>/services/embody-test-m05-app-9e72f4f958d2/revisions/embody-test-m05-app-9e72f4f958d2-00017-drm",
       "traffic": [
         {
           "type": "TRAFFIC_TARGET_ALLOCATION_TYPE_LATEST",
@@ -115,11 +115,11 @@
         {
           "name": "cloudsql",
           "cloudSqlInstance": {
-            "instances": ["<project>:us-central1:embody-test-m05-postgres"]
+            "instances": ["<project>:<region>:embody-test-m05-postgres"]
           }
         }
       ],
-      "latestReady": "projects/<project>/locations/us-central1/services/embody-test-m05-app-49e66a4013de/revisions/embody-test-m05-app-49e66a4013de-00013-5fk",
+      "latestReady": "projects/<project>/locations/<region>/services/embody-test-m05-app-49e66a4013de/revisions/embody-test-m05-app-49e66a4013de-00013-5fk",
       "traffic": [
         {
           "type": "TRAFFIC_TARGET_ALLOCATION_TYPE_LATEST",
