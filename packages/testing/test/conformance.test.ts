@@ -93,3 +93,78 @@ it("reports a rule a hook breaks and skips entities it cannot sample", async () 
     expect.objectContaining({ name: "broken.odd sample: a record can be created", status: "skip" }),
   );
 });
+
+it("skips samples an app's own rules refuse, and orders records in a null group", async () => {
+  const strict = definePlugin({
+    id: "strict",
+    version: "1.0.0",
+    entities: {
+      board: { schema: z.object({ name: z.string().min(1) }) },
+      card: {
+        schema: z.object({
+          boardId: ref("board"),
+          parentId: ref("card").nullable().default(null),
+          lane: z.string().nullable().default(null),
+        }),
+        ordered: { within: "lane" },
+      },
+    },
+    hooks: {
+      // App rule stricter than the declaration: a parent card must be on the same board.
+      "strict.card.beforeCreate": async (payload, ctx) => {
+        const { data } = payload as { data: { boardId: string; parentId: string | null } };
+        if (data.parentId === null) return;
+        const store = ctx.entities["card"] as unknown as {
+          get(id: string): Promise<{ data: { boardId: string } }>;
+        };
+        if ((await store.get(data.parentId)).data.boardId !== data.boardId)
+          throw new Error("Parent must be on the same board");
+      },
+    },
+  });
+  const report = await runConformance([strict]);
+  expect(report.results).toContainEqual(
+    expect.objectContaining({
+      name: "strict.card reference parentId: onDelete restrict",
+      status: "skip",
+    }),
+  );
+  expect(report.results).toContainEqual(
+    expect.objectContaining({
+      name: "strict.card ordered: move places a record before another",
+      status: "pass",
+    }),
+  );
+  expect(report.failed).toBe(0);
+});
+
+it("creates samples in states that require fields when every state is an initial state", async () => {
+  const tickets = definePlugin({
+    id: "tickets",
+    version: "1.0.0",
+    entities: {
+      ticket: {
+        schema: z.object({
+          status: z.enum(["open", "closed"]).default("open"),
+          reason: z.string().nullable().default(null),
+        }),
+        concurrency: "revision",
+        // No `initial`: a ticket may also be created closed, with its reason.
+        states: {
+          field: "status",
+          transitions: { open: ["closed"], closed: ["open"] },
+          requires: { closed: ["reason"] },
+          clears: { open: ["reason"] },
+        },
+      },
+    },
+  });
+  const report = await runConformance([tickets]);
+  expect(report.results).toContainEqual(
+    expect.objectContaining({
+      name: "tickets.ticket states: closed → open is allowed",
+      status: "pass",
+    }),
+  );
+  expect(report.failed).toBe(0);
+});

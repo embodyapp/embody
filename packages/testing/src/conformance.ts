@@ -191,8 +191,11 @@ async function createSample(
     } else data[field] = sampleValue(property, field);
   }
   const states = declarations.states;
-  if (states !== undefined && !(states.field in overrides))
-    data[states.field] = states.initial[0] ?? states.values[0];
+  if (states !== undefined && !(states.field in overrides)) {
+    const state = states.initial[0] ?? states.values[0]!;
+    data[states.field] = state;
+    for (const field of states.requires[state] ?? []) data[field] ??= "sample reason";
+  }
   try {
     return (await harness.call(`${target}.create`, { data: { ...data, ...overrides } })) as Row;
   } catch (error) {
@@ -240,6 +243,16 @@ async function checkEntity(
       : {};
   const create = (overrides: Readonly<Record<string, unknown>> = {}) =>
     createSample(harness, manifest, target, overrides);
+  // A sample shaped for one rule may break another rule of the app (same board, one per org…).
+  const dependent = async (overrides: Readonly<Record<string, unknown>>) => {
+    try {
+      return await create(overrides);
+    } catch (error) {
+      if (error instanceof Skip) throw error;
+      throw new Skip(`the app's own rules refuse this sample: ${message(error)}`);
+    }
+  };
+  const fresh = async (row: Row) => (await harness.call(`${target}.get`, { id: row.id })) as Row;
 
   await check("sample: a record can be created", async () => {
     await create();
@@ -256,7 +269,9 @@ async function checkEntity(
     });
     await check(`reference ${reference.field}: onDelete ${reference.onDelete}`, async () => {
       const parent = await createSample(harness, manifest, to);
-      const child = await create({ [reference.field]: reference.many ? [parent.id] : parent.id });
+      const child = await dependent({
+        [reference.field]: reference.many ? [parent.id] : parent.id,
+      });
       const deleted = await refuses(harness.call(`${to}.delete`, { id: parent.id }));
       const remaining = await refuses(harness.call(`${target}.get`, { id: child.id }));
       if (reference.onDelete === "restrict")
@@ -300,12 +315,13 @@ async function checkEntity(
     const fill = (state: string) =>
       Object.fromEntries((states.requires[state] ?? []).map((field) => [field, "sample reason"]));
     const reach = async (path: readonly string[]): Promise<Row> => {
-      let row = await create({ [states.field]: path[0] });
+      // A record created in a state carries the fields that state requires.
+      let row = await create({ [states.field]: path[0], ...fill(path[0]!) });
       for (const to of path.slice(1))
         row = (await harness.call(`${target}.transition`, {
           id: row.id,
           to,
-          ...revision(row),
+          ...revision(await fresh(row)),
           ...((states.requires[to] ?? []).length ? { data: fill(to) } : {}),
         })) as Row;
       return row;
@@ -315,7 +331,7 @@ async function checkEntity(
         if (to === from) continue;
         const allowed = (states.transitions[from] ?? []).includes(to);
         await check(`states: ${from} → ${to} is ${allowed ? "allowed" : "refused"}`, async () => {
-          const row = await reach(path);
+          const row = await fresh(await reach(path));
           const reason = await refuses(
             harness.call(`${target}.transition`, {
               id: row.id,
@@ -332,7 +348,7 @@ async function checkEntity(
       for (const [from, path] of paths)
         if ((states.transitions[from] ?? []).includes(to) && fields.length > 0) {
           await check(`states: entering ${to} requires ${fields.join(", ")}`, async () => {
-            const row = await reach(path);
+            const row = await fresh(await reach(path));
             const reason = await refuses(
               harness.call(`${target}.transition`, { id: row.id, to, ...revision(row) }),
             );
@@ -399,16 +415,20 @@ async function checkEntity(
     await check("ordered: move places a record before another", async () => {
       const first = await create();
       const within = declarations.ordered!.within;
-      const second = await create(within === undefined ? {} : { [within]: first.data[within] });
+      const group = within === undefined ? undefined : first.data[within];
+      const second = await dependent(within === undefined ? {} : { [within]: group });
       await harness.call(`${target}.move`, {
         id: second.id,
         beforeId: first.id,
-        ...revision(second),
+        ...revision(await fresh(second)),
       });
-      const listed = (await harness.call(`${target}.list`, {
-        limit: 100,
-        ...(within === undefined ? {} : { filter: { [within]: first.data[within] } }),
-      })) as Row[];
+      // A null group cannot be filtered with equality: read the records and compare.
+      const listed = (
+        (await harness.call(`${target}.list`, {
+          limit: 100,
+          ...(within === undefined || group === null ? {} : { filter: { [within]: group } }),
+        })) as Row[]
+      ).filter((item) => within === undefined || item.data[within] === group);
       const order = listed
         .map((item) => item.id)
         .filter((id) => id === first.id || id === second.id);

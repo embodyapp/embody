@@ -392,7 +392,11 @@ export function generatedEntityActions(
       ),
       effect: "write",
       input: z.object({ data: declarations.createInput }),
-      handler: ({ data }, context) => store(context).create(data),
+      // After-hooks may change the record again (for example a counter); return what is stored.
+      handler: async ({ data }, context) => {
+        const created = await store(context).create(data);
+        return store(context).get(created.id);
+      },
     },
     get: {
       description: `Get ${noun}`,
@@ -461,7 +465,8 @@ export function generatedEntityActions(
           expectedRevision?: number;
         };
         await current(context, recordId, revision);
-        return store(context).update(recordId, data);
+        await store(context).update(recordId, data);
+        return store(context).get(recordId);
       },
     };
     if (declarations.policy.delete !== "never")
@@ -518,7 +523,8 @@ export function generatedEntityActions(
         const record = await current(context, recordId, revision);
         if (record.data[states.field] === to)
           throw new ConflictError(`This ${entity.entityType} is already ${to}`);
-        return store(context).update(recordId, { ...data, [states.field]: to });
+        await store(context).update(recordId, { ...data, [states.field]: to });
+        return store(context).get(recordId);
       },
     };
   }
@@ -548,13 +554,14 @@ export function generatedEntityActions(
           expectedRevision?: number;
         };
         const record = await current(context, values.id, values.expectedRevision);
-        return moveRecord(
+        await moveRecord(
           declarations,
           store(context),
           record,
           values.beforeId,
           within === undefined ? undefined : values[within],
         );
+        return store(context).get(values.id);
       },
     };
   }
@@ -572,7 +579,8 @@ export function generatedEntityActions(
           throw new ConflictError(
             `This ${entity.entityType} is already ${archived ? "archived" : "active"}`,
           );
-        return store(context).update(recordId, { archived });
+        await store(context).update(recordId, { archived });
+        return store(context).get(recordId);
       };
     actions["archive"] = {
       description: describe(

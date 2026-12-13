@@ -465,3 +465,56 @@ describe("manifest and boot", () => {
     await expect(kernel.boot()).rejects.toThrow("references unknown entity missing");
   });
 });
+
+it("generated write actions return the record as stored after its hooks", async () => {
+  const counted = definePlugin({
+    id: "counted",
+    version: "1.0.0",
+    entities: {
+      item: {
+        schema: z.object({
+          status: z.enum(["open", "closed"]).default("open"),
+          touches: z.number().int().default(0),
+        }),
+        concurrency: "revision",
+        states: { field: "status", transitions: { open: ["closed"], closed: ["open"] } },
+      },
+    },
+    hooks: {
+      // An after-hook that changes the same record again (like a counter).
+      "counted.item.afterUpdate": async (payload, ctx) => {
+        const { current, updated } = payload as {
+          current: { data: { touches: number } };
+          updated: { id: string; data: { touches: number } };
+        };
+        if (updated.data.touches !== current.data.touches) return;
+        await (
+          ctx.entities["item"] as unknown as {
+            update(id: string, data: object): Promise<unknown>;
+          }
+        ).update(updated.id, { touches: updated.data.touches + 1 });
+      },
+    },
+  });
+  const harness = await createTestHarness({ plugins: [counted] });
+  try {
+    const item = (await harness.call("counted.item.create", { data: {} })) as {
+      id: string;
+      data: { revision: number };
+    };
+    const closed = (await harness.call("counted.item.transition", {
+      id: item.id,
+      to: "closed",
+      expectedRevision: item.data.revision,
+    })) as { data: { revision: number; touches: number } };
+    expect(closed.data).toMatchObject({ revision: 2, touches: 1 });
+    // The returned revision is current, so it can be used for the next write.
+    await harness.call("counted.item.transition", {
+      id: item.id,
+      to: "open",
+      expectedRevision: closed.data.revision,
+    });
+  } finally {
+    await harness.close();
+  }
+});
