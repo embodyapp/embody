@@ -191,8 +191,11 @@ async function createSample(
     } else data[field] = sampleValue(property, field);
   }
   const states = declarations.states;
-  if (states !== undefined && !(states.field in overrides))
-    data[states.field] = states.initial[0] ?? states.values[0];
+  if (states !== undefined && !(states.field in overrides)) {
+    const state = states.initial[0] ?? states.values[0]!;
+    data[states.field] = state;
+    for (const field of states.requires[state] ?? []) data[field] ??= "sample reason";
+  }
   try {
     return (await harness.call(`${target}.create`, { data: { ...data, ...overrides } })) as Row;
   } catch (error) {
@@ -312,7 +315,8 @@ async function checkEntity(
     const fill = (state: string) =>
       Object.fromEntries((states.requires[state] ?? []).map((field) => [field, "sample reason"]));
     const reach = async (path: readonly string[]): Promise<Row> => {
-      let row = await create({ [states.field]: path[0] });
+      // A record created in a state carries the fields that state requires.
+      let row = await create({ [states.field]: path[0], ...fill(path[0]!) });
       for (const to of path.slice(1))
         row = (await harness.call(`${target}.transition`, {
           id: row.id,

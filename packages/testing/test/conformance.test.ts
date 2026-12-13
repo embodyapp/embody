@@ -137,3 +137,34 @@ it("skips samples an app's own rules refuse, and orders records in a null group"
   );
   expect(report.failed).toBe(0);
 });
+
+it("creates samples in states that require fields when every state is an initial state", async () => {
+  const tickets = definePlugin({
+    id: "tickets",
+    version: "1.0.0",
+    entities: {
+      ticket: {
+        schema: z.object({
+          status: z.enum(["open", "closed"]).default("open"),
+          reason: z.string().nullable().default(null),
+        }),
+        concurrency: "revision",
+        // No `initial`: a ticket may also be created closed, with its reason.
+        states: {
+          field: "status",
+          transitions: { open: ["closed"], closed: ["open"] },
+          requires: { closed: ["reason"] },
+          clears: { open: ["reason"] },
+        },
+      },
+    },
+  });
+  const report = await runConformance([tickets]);
+  expect(report.results).toContainEqual(
+    expect.objectContaining({
+      name: "tickets.ticket states: closed → open is allowed",
+      status: "pass",
+    }),
+  );
+  expect(report.failed).toBe(0);
+});
