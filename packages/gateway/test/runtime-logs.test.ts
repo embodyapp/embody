@@ -26,7 +26,7 @@ function mockCloudLogging(allEntries: ReturnType<typeof rawEntry>[], serverPageS
   let calls = 0;
   const fetcher: typeof fetch = (_input, init) => {
     calls += 1;
-    const body = JSON.parse(String(init?.body)) as {
+    const body = JSON.parse(typeof init?.body === "string" ? init.body : "") as {
       filter: string;
       pageSize: number;
       pageToken?: string;
