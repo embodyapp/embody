@@ -58,7 +58,7 @@ async function main() {
   const issuer = fixtureIssuer(project);
   const env = (phase) => [
     { name: "NODE_ENV", value: "production" },
-    { name: "GATEWAY_PROFILE", value: "hosted" },
+    { name: "GATEWAY_PROFILE", value: "mvp" },
     { name: "EMBODY_M05_REVISION_PROBE", value: "true" },
     { name: "EMBODY_SQL_CONNECTION", value: connection },
     { name: "EMBODY_SQL_SOCKET", value: "true" },

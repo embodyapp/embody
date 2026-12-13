@@ -35,6 +35,8 @@
     "test:m19": "node scripts/test-m19.mjs",
     "test:m20": "node scripts/test-m20.mjs",
     "test:gateway-store": "node scripts/test-gateway-store.mjs",
+    "test:gateway-service": "node scripts/test-gateway-service.mjs",
+    "test:gateway-image": "node scripts/test-gateway-image.mjs",
     "test:mvp:cloud": "node scripts/test-mvp-cloud.mjs",
     "test:mvp:client": "pnpm build && node scripts/test-mvp-client.mjs",
     "test:mvp:runtime-isolation": "node scripts/probe-m05-runtime.mjs",

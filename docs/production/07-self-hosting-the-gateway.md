@@ -12,6 +12,17 @@ The package is a composition library rather than a zero-configuration SaaS repla
 
 ---
 
+## Run the gateway service, or compose your own
+
+The repository ships one deployable gateway service, [`apps/gateway`](../../apps/gateway/README.md), with two profiles:
+
+- **`hosted`** is the workspace gateway that Embody runs itself. Credentials, the app catalog, releases and OAuth members live in a PostgreSQL platform schema (`embody_platform`); routes are under `/w/<workspace>`; every app is its own service, reached only through the calling workspace's catalog, over HTTPS, with a call token signed by that app's own derived key. Build it with `apps/gateway/Dockerfile` (non-root; the database CA is mounted and named by `DATABASE_CA_FILE`, never baked in), provision the schema with `node dist/src/migrate.js`, and deploy it with the generic Cloud Run profile in [`apps/gateway/deploy`](../../apps/gateway/deploy/README.md), whose target comes only from the operator's ignored env file.
+- **`reference`** is the reference/e2e process behind `pnpm gateway:dev`: an in-memory registry with example identities. It is for local evaluation and the distributed tests, not for production.
+
+Compose your own service from `@embody/gateway` (below) when the hosted profile's choices (PostgreSQL platform store, workspace credentials and OAuth members, Cloud Run identity tokens) don't fit.
+
+---
+
 ## Minimal composition
 
 This example shows the required shape. Replace environment parsing and operational collaborators with your platform's configuration and secret systems:
