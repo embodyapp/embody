@@ -288,7 +288,7 @@ it("embody build bundles custom views into hash-pinned HTML, and hosts refuse un
   );
   await writeFile(
     join(root, "embody.config.ts"),
-    `import { definePlugin, z } from "@embody/core";\nimport { defineApp } from "@embody/host";\nimport { bundledView } from "@embody/genui";\nimport plugin from "./src/plugin.js";\n\nexport default {\n  ...defineApp({ plugins: [plugin] }),\n  genui: {\n    views: { board: bundledView({ entry: new URL("./src/board.mjs", import.meta.url), version: "1.0.0", props: z.object({}), fallback: "text", title: "Board" }) },\n    actions: {},\n  },\n};\n`,
+    `import { definePlugin, z } from "@embody/core";\nimport { defineApp } from "@embody/host";\nimport { bundledView } from "@embody/genui";\nimport plugin from "./src/plugin.js";\n\nexport default {\n  ...defineApp({ plugins: [plugin] }),\n  genui: {\n    views: { board: bundledView({ entry: new URL("./src/board.mjs", import.meta.url), version: "1.0.0", props: z.object({}), fallback: "text", title: "Board", css: "main { color: rebeccapurple }" }) },\n    actions: {},\n  },\n};\n`,
   );
   const unbuilt = run(["start"], root, { PORT: "0" });
   await unbuilt.waitFor(/not bundled yet; run embody build/);
@@ -302,6 +302,11 @@ it("embody build bundles custom views into hash-pinned HTML, and hosts refuse un
   const digest = (await import("node:crypto")).createHash("sha256").update(script).digest("base64");
   expect(html).toContain(`script-src 'sha256-${digest}'`);
   expect(script).toContain("Board ready");
+  expect(html).toContain("<style>main { color: rebeccapurple }</style></head>");
+  expect(html).toContain("font-src data:");
+  expect(await readFile(join(root, "dist", "views", "THIRD-PARTY-LICENSES.txt"), "utf8")).not.toBe(
+    "",
+  );
 });
 
 it("embody test runs the conformance checks generated from an app's declarations", async () => {

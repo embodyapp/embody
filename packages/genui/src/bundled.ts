@@ -13,6 +13,8 @@ export interface ViewBundle {
   /** Absolute path of the built HTML resource. */
   readonly output: string;
   readonly title: string;
+  /** Stylesheet text inlined in the page head (for example a design system's theme). */
+  readonly css?: string;
 }
 
 function packageRoot(start: string): string {
@@ -40,6 +42,11 @@ export function bundledView<const TView extends Omit<GenUiViewDefinition, "kind"
   view: TView & {
     readonly entry: URL | string;
     readonly title?: string;
+    /**
+     * Stylesheet text inlined in the page head, such as a design system's theme. Read it in the
+     * config (`readFileSync`); CSS cannot reach the network under the view's CSP.
+     */
+    readonly css?: string;
     readonly metadata?: GenUiResourceDefinition["metadata"];
   },
 ): TView & {
@@ -47,7 +54,7 @@ export function bundledView<const TView extends Omit<GenUiViewDefinition, "kind"
   readonly resource: GenUiResourceDefinition;
   readonly bundle: ViewBundle;
 } {
-  const { entry, title, metadata, ...rest } = view;
+  const { entry, title, metadata, css, ...rest } = view;
   const path = resolve(typeof entry === "string" ? entry : fileURLToPath(entry));
   const root = packageRoot(path);
   const name = relative(root, path)
@@ -58,6 +65,7 @@ export function bundledView<const TView extends Omit<GenUiViewDefinition, "kind"
     entry: path,
     output: join(root, "dist", "views", `${name || basename(path)}.html`),
     title: title ?? "Embody view",
+    ...(css === undefined ? {} : { css }),
   };
   return {
     ...(rest as unknown as TView),
@@ -77,7 +85,9 @@ export function bundledView<const TView extends Omit<GenUiViewDefinition, "kind"
 }
 
 /** The HTML resource for a bundled browser script, with a CSP that admits only that script. */
-export function viewHtml(script: string, digest: string, title: string): string {
+export function viewHtml(script: string, digest: string, title: string, css = ""): string {
   const safeTitle = title.replace(/[<>&"]/g, "");
-  return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-${digest}'; style-src 'unsafe-inline'; img-src data:; connect-src 'none'; frame-src 'none'; base-uri 'none'; form-action 'none'; object-src 'none'"><title>${safeTitle}</title></head><body><main aria-label="${safeTitle}"></main><p id="connection" role="status">Connecting…</p><script>${script}</script></body></html>`;
+  // A stylesheet cannot close its own element.
+  const style = css ? `<style>${css.replace(/<\/style/gi, "<\\/style")}</style>` : "";
+  return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-${digest}'; style-src 'unsafe-inline'; img-src data:; font-src data:; connect-src 'none'; frame-src 'none'; base-uri 'none'; form-action 'none'; object-src 'none'"><title>${safeTitle}</title>${style}</head><body><main aria-label="${safeTitle}"></main><p id="connection" role="status">Connecting…</p><script>${script}</script></body></html>`;
 }
