@@ -63,12 +63,25 @@ export interface EntityBulkUpdate<TData> {
   readonly data: Partial<TData>;
 }
 
-export interface EntityStoreAccessor<TData = Record<string, unknown>> {
-  create(data: TData): Promise<EntityRecord<TData>>;
+/** Options for {@link EntityStoreAccessor.listAll}. */
+export interface EntityListAllOptions<TData> {
+  readonly filter?: Partial<TData>;
+  readonly sort?: { readonly field: keyof TData & string; readonly direction: "asc" | "desc" };
+  /** Most records the caller accepts. Defaults to 1000, at most 10000. */
+  readonly max?: number;
+}
+
+export interface EntityStoreAccessor<TData = Record<string, unknown>, TCreate = TData> {
+  create(data: TCreate): Promise<EntityRecord<TData>>;
   get(id: string): Promise<EntityRecord<TData>>;
   /** Returns records in input order. Empty input is allowed; any missing record rejects the call. */
   getMany(ids: readonly string[]): Promise<readonly EntityRecord<TData>[]>;
   list(options?: EntityListOptions<TData>): Promise<readonly EntityRecord<TData>[]>;
+  /**
+   * Returns every matching record, reading pages of 100. Rejects with a conflict instead of
+   * returning a truncated set when more than `max` records match.
+   */
+  listAll(options?: EntityListAllOptions<TData>): Promise<readonly EntityRecord<TData>[]>;
   update(id: string, data: Partial<TData>): Promise<EntityRecord<TData>>;
   /** Updates at least one unique ID atomically in input order using normal hooks and events. */
   updateMany(updates: readonly EntityBulkUpdate<TData>[]): Promise<readonly EntityRecord<TData>[]>;
@@ -146,6 +159,38 @@ export interface EntityConversion {
   readonly down?: (data: ConversionRecord) => ConversionRecord | Promise<ConversionRecord>;
 }
 
+/**
+ * Who may perform a generated write. `never` forbids it for every caller, including plugin code;
+ * an object requires every listed condition.
+ */
+export type EntityAccessRule =
+  | "never"
+  | {
+      readonly actorType?: ActorType | readonly ActorType[];
+      readonly role?: string;
+    };
+
+/** A state machine over one enum field. Every state named here must be a value of that enum. */
+export interface EntityStatesDefinition<TField extends string = string> {
+  readonly field: TField;
+  /** Allowed moves. A state missing from this map has no outgoing transitions. */
+  readonly transitions: Readonly<Record<string, readonly string[]>>;
+  /** States a record may be created in. Defaults to every state. */
+  readonly initial?: readonly string[];
+  /** Fields that must be non-empty (not null, empty string or empty array) while in a state. */
+  readonly requires?: Readonly<Record<string, readonly string[]>>;
+  /** Fields reset to their default (or null) when a record enters a state. */
+  readonly clears?: Readonly<Record<string, readonly string[]>>;
+}
+
+export interface EntityPolicyDefinition {
+  readonly create?: EntityAccessRule;
+  readonly update?: EntityAccessRule;
+  readonly delete?: EntityAccessRule;
+  /** Rules for entering particular states, checked in addition to `update`. */
+  readonly transition?: Readonly<Record<string, EntityAccessRule>>;
+}
+
 export interface EntityDefinition<TSchema extends z.ZodObject = z.ZodObject> {
   /**
    * Conversions for records stored by earlier versions, oldest first. Required in the deploy
@@ -159,7 +204,56 @@ export interface EntityDefinition<TSchema extends z.ZodObject = z.ZodObject> {
     readonly field: keyof z.output<TSchema> & string;
     readonly direction: "asc" | "desc";
   };
+  /** Presentation hints for generated views and tool descriptions. */
+  readonly display?: {
+    readonly title?: keyof z.output<TSchema> & string;
+    readonly subtitle?: keyof z.output<TSchema> & string;
+  };
+  /** A state machine with a generated `transition` action. */
+  readonly states?: EntityStatesDefinition<keyof z.output<TSchema> & string>;
+  /**
+   * `revision` adds a server-owned `revision` counter. Generated update, transition, move,
+   * archive and restore actions then require the caller's last-read `expectedRevision`.
+   */
+  readonly concurrency?: "revision";
+  /**
+   * Manual ordering. Adds a server-owned `position`, appends new records to the end of their
+   * group and generates a `move` action.
+   */
+  readonly ordered?: true | { readonly within?: keyof z.output<TSchema> & string };
+  /**
+   * Adds a server-owned `archived` flag with generated `archive` and `restore` actions. The
+   * generated `list` hides archived records unless asked. `locksChildren` vetoes writes to records
+   * that reference an archived record of this entity.
+   */
+  readonly archivable?: boolean | { readonly locksChildren?: boolean };
+  /**
+   * Append-only history attached to a parent field: updates and deletes are refused, and the
+   * server assigns `authorId`, `authorType` and a per-parent `sequence`.
+   */
+  readonly history?: { readonly on: keyof z.output<TSchema> & string };
+  readonly policy?: EntityPolicyDefinition;
 }
+
+/** Fields the framework adds to an entity's stored data, derived from its declarations. */
+export type EntityServerFields<TDefinition> = (TDefinition extends {
+  readonly concurrency: "revision";
+}
+  ? { readonly revision: number }
+  : unknown) &
+  (TDefinition extends { readonly ordered: true | object }
+    ? { readonly position: number }
+    : unknown) &
+  (TDefinition extends { readonly archivable: true | object }
+    ? { readonly archived: boolean }
+    : unknown) &
+  (TDefinition extends { readonly history: object }
+    ? {
+        readonly sequence: number;
+        readonly authorId: string;
+        readonly authorType: ActorType;
+      }
+    : unknown);
 
 export type ActionInput<TInput extends z.ZodType> = z.ZodType extends TInput
   ? never
@@ -373,14 +467,24 @@ export type TypedEntityContext<TEntities extends Readonly<Record<string, EntityD
   "entities"
 > & {
   readonly entities: {
-    readonly [TName in keyof TEntities]: TEntities[TName] extends EntityDefinition<infer TSchema>
-      ? EntityStoreAccessor<z.output<TSchema>>
-      : never;
+    readonly [TName in keyof TEntities]: EntityStoreAccessor<
+      TypedEntityData<TEntities[TName]>,
+      TypedEntityCreateData<TEntities[TName]>
+    >;
   };
 };
 
+/** Stored data of an entity: its schema output plus the fields its declarations add. */
 export type TypedEntityData<TDefinition> =
-  TDefinition extends EntityDefinition<infer TSchema> ? z.output<TSchema> : never;
+  TDefinition extends EntityDefinition<infer TSchema>
+    ? z.output<TSchema> & EntityServerFields<TDefinition>
+    : never;
+
+/** Data accepted by `create`: schema input (defaults optional) plus optional server fields. */
+export type TypedEntityCreateData<TDefinition> =
+  TDefinition extends EntityDefinition<infer TSchema>
+    ? z.input<TSchema> & Partial<EntityServerFields<TDefinition>>
+    : never;
 
 export interface PluginHookRegistration {
   readonly key: string;
@@ -456,6 +560,39 @@ export interface PluginDefinitionHelpers<
       ctx: TypedEntityContext<TEntities>,
     ) => Promise<void> | void,
   ): PluginHookRegistration;
+  /** Runs before a record is stored. `data` is the normalized object that will be persisted. */
+  beforeCreate<TEntity extends keyof TEntities & string>(
+    this: void,
+    entity: TEntity,
+    handler: (
+      payload: { readonly data: TypedEntityData<TEntities[TEntity]> },
+      ctx: TypedEntityContext<TEntities>,
+    ) => Promise<void> | void,
+  ): PluginHookRegistration;
+  afterCreate<TEntity extends keyof TEntities & string>(
+    this: void,
+    entity: TEntity,
+    handler: (
+      payload: { readonly record: EntityRecord<TypedEntityData<TEntities[TEntity]>> },
+      ctx: TypedEntityContext<TEntities>,
+    ) => Promise<void> | void,
+  ): PluginHookRegistration;
+  beforeDelete<TEntity extends keyof TEntities & string>(
+    this: void,
+    entity: TEntity,
+    handler: (
+      payload: { readonly current: EntityRecord<TypedEntityData<TEntities[TEntity]>> },
+      ctx: TypedEntityContext<TEntities>,
+    ) => Promise<void> | void,
+  ): PluginHookRegistration;
+  afterDelete<TEntity extends keyof TEntities & string>(
+    this: void,
+    entity: TEntity,
+    handler: (
+      payload: { readonly deleted: EntityRecord<TypedEntityData<TEntities[TEntity]>> },
+      ctx: TypedEntityContext<TEntities>,
+    ) => Promise<void> | void,
+  ): PluginHookRegistration;
 }
 
 export interface PluginExtension {
@@ -494,7 +631,13 @@ export function definePlugin(
 ): EmbodyPlugin {
   if (extend === undefined) return plugin;
   const hook = (
-    phase: "beforeUpdate" | "afterUpdate",
+    phase:
+      | "beforeCreate"
+      | "afterCreate"
+      | "beforeUpdate"
+      | "afterUpdate"
+      | "beforeDelete"
+      | "afterDelete",
     entity: string,
     handler: HookHandler<never>,
   ): PluginHookRegistration => ({
@@ -505,8 +648,12 @@ export function definePlugin(
     action: ((definition: unknown) => definition) as PluginDefinitionHelpers<
       Readonly<Record<string, EntityDefinition>>
     >["action"],
+    beforeCreate: (entity, handler) => hook("beforeCreate", entity, handler),
+    afterCreate: (entity, handler) => hook("afterCreate", entity, handler),
     beforeUpdate: (entity, handler) => hook("beforeUpdate", entity, handler),
     afterUpdate: (entity, handler) => hook("afterUpdate", entity, handler),
+    beforeDelete: (entity, handler) => hook("beforeDelete", entity, handler),
+    afterDelete: (entity, handler) => hook("afterDelete", entity, handler),
   });
   return {
     ...plugin,

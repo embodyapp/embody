@@ -11,6 +11,7 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import type { Transport } from "@modelcontextprotocol/sdk/shared/transport.js";
 import { openRuntimeStorage, runtimeDatabaseConfig } from "@embody/host/app-server";
+import { resolveAppDefinition } from "@embody/host";
 import { startWorkspaceGateway } from "../src/runtime.js";
 import { provisionDatabase, provisionPlatform, renameOrg } from "../src/provision.js";
 import { notesApp } from "./fixtures.js";
@@ -46,8 +47,8 @@ it.skipIf(!adminUrl)(
         definitions.map(async (definition) => ({
           definition,
           storage: await openRuntimeStorage(
-            connection(definition.appId),
-            `embody_${definition.appId}`,
+            connection(resolveAppDefinition(definition).appId),
+            `embody_${resolveAppDefinition(definition).appId}`,
           ),
         })),
       );

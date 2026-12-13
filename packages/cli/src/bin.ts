@@ -1,5 +1,24 @@
 #!/usr/bin/env node
-import { runCli, startMcpBridge, watchDevServer } from "./index.js";
+import { resolve } from "node:path";
+import {
+  findConfig,
+  isWorkspaceRoot,
+  locateConfig,
+  readDevCredentials,
+  runCli,
+  runMcpConfig,
+  runWorkspaceDev,
+  startApp,
+  startMcpBridge,
+  startMcpProxy,
+  watchDevServer,
+} from "./index.js";
+import { nearestWorkspace } from "./mcp-config.js";
+import { buildViews, describeBuilt } from "./build.js";
+import { loadApp } from "./config.js";
+import { budgetOf, checkApp, formatCheck, type CheckReport } from "./check.js";
+import { workspaceApps } from "./workspace.js";
+import { compileManifest } from "@embody/core";
 
 const controller = new AbortController();
 process.once("SIGINT", () => controller.abort());
@@ -11,56 +30,238 @@ async function waitForAbort(): Promise<void> {
     controller.signal.addEventListener("abort", () => resolve(), { once: true }),
   );
 }
+const message = (error: unknown, fallback: string) =>
+  error instanceof Error ? error.message : fallback;
+const DEV_USAGE = "Usage: embody dev [config|dir] [--gateway] [--port <gateway port>]";
 
-if (process.argv[2] === "dev") {
+/** `embody dev`: one app with the inspector, or a workspace's apps behind a local gateway. */
+async function dev(args: readonly string[]): Promise<number> {
+  let target: string | undefined;
+  let gateway = false;
+  let port: number | undefined;
+  for (let index = 0; index < args.length; index += 1) {
+    const arg = args[index]!;
+    if (arg === "--gateway") gateway = true;
+    else if (arg === "--port") {
+      port = Number(args[index + 1]);
+      index += 1;
+      if (!Number.isInteger(port) || port < 0 || port > 65535) {
+        console.error(DEV_USAGE);
+        return 2;
+      }
+    } else if (arg === "--help") {
+      console.error(DEV_USAGE);
+      return 0;
+    } else if (!arg.startsWith("--") && target === undefined) target = arg;
+    else {
+      console.error(DEV_USAGE);
+      return 2;
+    }
+  }
+  const directory = resolve(target ?? ".");
+  const workspace =
+    !/\.(m?[jt]s)$/.test(directory) &&
+    (await findConfig(directory)) === undefined &&
+    (await isWorkspaceRoot(directory));
+  if (workspace || gateway) {
+    try {
+      const running = await runWorkspaceDev(directory, {
+        ...(workspace ? {} : { configs: [await locateConfig(target)] }),
+        ...(port === undefined ? {} : { gatewayPort: port }),
+        onError: (error) => console.error(message(error, "Development reload failed")),
+      });
+      await waitForAbort();
+      await running.stop();
+      return 0;
+    } catch (error) {
+      console.error(message(error, "Unable to start the local gateway"));
+      return 1;
+    }
+  }
+  if (port !== undefined) {
+    console.error("--port applies to the local gateway (a workspace root or --gateway)");
+    return 2;
+  }
   const watcher = watchDevServer(
-    process.argv[3],
+    target,
     (server) => {
       console.log(`Embody Host running on ${server.url}`);
       console.log(`Dev Inspector: ${server.url}/__inspector`);
       console.log("Registered Tools:");
-      for (const target of server.targets) console.log(`  ${target}`);
+      for (const name of server.targets) console.log(`  ${name}`);
     },
-    (error) => console.error(error instanceof Error ? error.message : "Development reload failed"),
+    (error) => console.error(message(error, "Development reload failed")),
   );
   await waitForAbort();
   await watcher.close();
-} else if (process.argv[2] === "mcp" && process.argv[3] !== "setup") {
-  const args = process.argv.slice(3);
+  return 0;
+}
+
+/** `embody mcp --url <endpoint> [--token <token>]` or `embody mcp --dev [workspace]`. */
+async function mcp(args: readonly string[]): Promise<number> {
+  const usage =
+    "Usage: embody mcp --url <endpoint> [--token <token>] | embody mcp --dev [workspace]";
   if (args.length === 1 && args[0] === "--help") {
-    console.error("Usage: embody mcp --url <endpoint> [--token <token>]");
-  } else {
-    let urlValue: string | undefined;
-    let token = process.env["EMBODY_TOKEN"];
-    let invalid = false;
-    for (let index = 0; index < args.length; index += 2) {
-      const flag = args[index];
-      const value = args[index + 1];
-      if ((flag !== "--url" && flag !== "--token") || !value || value.startsWith("--")) {
-        invalid = true;
-        break;
-      }
-      if (flag === "--url") urlValue = value;
-      else token = value;
+    console.error(usage);
+    return 0;
+  }
+  if (args[0] === "--dev") {
+    if (args.length > 2) {
+      console.error(usage);
+      return 2;
     }
-    if (!urlValue || invalid) {
-      console.error("Usage: embody mcp --url <endpoint> [--token <token>]");
-      process.exitCode = 2;
-    } else {
-      try {
-        const bridge = await startMcpBridge({
-          url: new URL(urlValue),
-          ...(token ? { token } : {}),
-        });
-        await waitForAbort();
-        await bridge.close();
-      } catch (error) {
-        console.error(error instanceof Error ? error.message : "Unable to start MCP bridge");
-        process.exitCode = 1;
-      }
+    try {
+      const root = args[1] ? resolve(args[1]) : await nearestWorkspace(process.cwd());
+      const credentials = await readDevCredentials(root);
+      const proxy = await startMcpProxy({
+        url: new URL("/mcp", credentials.gatewayUrl),
+        token: credentials.token,
+      });
+      await waitForAbort();
+      await proxy.close();
+      return 0;
+    } catch (error) {
+      console.error(message(error, "Unable to connect to the local gateway"));
+      return 1;
     }
   }
-} else {
-  const code = await runCli(process.argv.slice(2), { signal: controller.signal });
-  process.exitCode = code;
+  let urlValue: string | undefined;
+  let token = process.env["EMBODY_TOKEN"];
+  for (let index = 0; index < args.length; index += 2) {
+    const flag = args[index];
+    const value = args[index + 1];
+    if ((flag !== "--url" && flag !== "--token") || !value || value.startsWith("--")) {
+      console.error(usage);
+      return 2;
+    }
+    if (flag === "--url") urlValue = value;
+    else token = value;
+  }
+  if (!urlValue) {
+    console.error(usage);
+    return 2;
+  }
+  try {
+    const bridge = await startMcpBridge({ url: new URL(urlValue), ...(token ? { token } : {}) });
+    await waitForAbort();
+    await bridge.close();
+    return 0;
+  } catch (error) {
+    console.error(message(error, "Unable to start MCP bridge"));
+    return 1;
+  }
 }
+
+/** `embody start [config|dir]`: runs the app host until SIGINT or SIGTERM. */
+async function start(args: readonly string[]): Promise<number> {
+  if (args.length > 1 || args[0]?.startsWith("--")) {
+    console.error("Usage: embody start [config|dir]");
+    return args[0] === "--help" ? 0 : 2;
+  }
+  try {
+    const runtime = await startApp(args[0], { handleSignals: false });
+    await waitForAbort();
+    await runtime.stop();
+    return 0;
+  } catch (error) {
+    console.error(message(error, "Unable to start the app"));
+    return 1;
+  }
+}
+
+/** `embody build [config|dir]`: bundles the app's custom views. */
+async function build(args: readonly string[]): Promise<number> {
+  if (args.length > 1 || args[0]?.startsWith("--")) {
+    console.error("Usage: embody build [config|dir]");
+    return args[0] === "--help" ? 0 : 2;
+  }
+  try {
+    const app = await loadApp(await locateConfig(args[0]));
+    const built = await buildViews(app);
+    console.log(
+      built.length === 0
+        ? "Nothing to build: the app declares no bundled views."
+        : `Built ${built.length} view${built.length === 1 ? "" : "s"}:\n${describeBuilt(built, app.directory)}`,
+    );
+    return 0;
+  } catch (error) {
+    console.error(message(error, "Build failed"));
+    return 1;
+  }
+}
+
+/** `embody test [config|dir]`: runs the conformance checks generated from declarations. */
+async function test(args: readonly string[]): Promise<number> {
+  const verbose = args.includes("--verbose");
+  const rest = args.filter((arg) => arg !== "--verbose");
+  if (rest.length > 1 || rest[0]?.startsWith("--")) {
+    console.error("Usage: embody test [config|dir] [--verbose]");
+    return rest[0] === "--help" ? 0 : 2;
+  }
+  try {
+    const app = await loadApp(await locateConfig(rest[0]));
+    // Loaded only for this command, so the CLI's other commands never depend on it.
+    const { runConformance } = await import("@embody/testing");
+    const report = await runConformance(app.plugins);
+    for (const result of report.results)
+      if (result.status !== "pass" || verbose)
+        console.log(
+          `${result.status === "pass" ? "ok  " : result.status === "fail" ? "FAIL" : "skip"} ${result.name}${result.detail ? `: ${result.detail}` : ""}`,
+        );
+    console.log(
+      `${app.appId}: ${report.passed} passed, ${report.failed} failed, ${report.skipped} skipped`,
+    );
+    return report.failed > 0 ? 1 : 0;
+  } catch (error) {
+    console.error(message(error, "Conformance run failed"));
+    return 1;
+  }
+}
+
+/** `embody check [config|dir] [--json]`: non-declarative lines, duplicate hooks and budgets. */
+async function check(args: readonly string[]): Promise<number> {
+  const json = args.includes("--json");
+  const rest = args.filter((arg) => arg !== "--json");
+  if (rest.length > 1 || rest[0]?.startsWith("--")) {
+    console.error("Usage: embody check [config|dir] [--json]");
+    return rest[0] === "--help" ? 0 : 2;
+  }
+  try {
+    const directory = resolve(rest[0] ?? ".");
+    const configs =
+      !/\.(m?[jt]s)$/.test(directory) &&
+      (await findConfig(directory)) === undefined &&
+      (await isWorkspaceRoot(directory))
+        ? await workspaceApps(directory)
+        : [await locateConfig(rest[0])];
+    const reports: CheckReport[] = [];
+    for (const config of configs) {
+      const app = await loadApp(config);
+      const budget = await budgetOf(app.directory);
+      reports.push(
+        await checkApp({
+          appId: app.appId,
+          directory: app.directory,
+          manifest: compileManifest(app.plugins),
+          ...(budget === undefined ? {} : { budget }),
+        }),
+      );
+    }
+    console.log(json ? JSON.stringify(reports, null, 2) : reports.map(formatCheck).join("\n\n"));
+    return reports.some((report) => report.overBudget) ? 1 : 0;
+  } catch (error) {
+    console.error(message(error, "Check failed"));
+    return 1;
+  }
+}
+
+const [command, ...rest] = process.argv.slice(2);
+if (command === "dev") process.exitCode = await dev(rest);
+else if (command === "start") process.exitCode = await start(rest);
+else if (command === "build") process.exitCode = await build(rest);
+else if (command === "test") process.exitCode = await test(rest);
+else if (command === "check") process.exitCode = await check(rest);
+else if (command === "mcp" && rest[0] !== "setup") process.exitCode = await mcp(rest);
+else if (command === "mcp-config")
+  process.exitCode = await runMcpConfig(rest, { stdout: process.stdout, stderr: process.stderr });
+else process.exitCode = await runCli(process.argv.slice(2), { signal: controller.signal });

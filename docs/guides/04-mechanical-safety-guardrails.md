@@ -123,25 +123,25 @@ Do not trust a caller-supplied `approved: true` flag. Entity hooks still execute
 
 ## State-machine invariants
 
-Check both current and proposed state:
+Declare state machines on the entity instead of writing a transition hook:
 
 ```typescript
-const transitions = {
-  todo: ["in_progress"],
-  in_progress: ["todo", "done"],
-  done: [],
-} as const;
-
-define.beforeUpdate("task", ({ current, patch }) => {
-  if (!patch.status || patch.status === current.data.status) return;
-  const allowed: readonly string[] = transitions[current.data.status];
-  if (!allowed.includes(patch.status)) {
-    throw new HookVetoError(
-      `Invalid transition from ${current.data.status} to ${patch.status}`,
-    );
-  }
-});
+task: {
+  schema: z.object({
+    title: z.string(),
+    status: z.enum(["todo", "in_progress", "done"]).default("todo"),
+    reviewNote: z.string().nullable().default(null),
+  }),
+  states: {
+    field: "status",
+    transitions: { todo: ["in_progress"], in_progress: ["todo", "done"], done: [] },
+    requires: { done: ["reviewNote"] },
+  },
+  policy: { transition: { done: { actorType: "human" } } },
+},
 ```
+
+The kernel refuses moves that are not listed, refuses a state whose required fields are empty, applies per-state policy, and generates a `transition` action whose description lists the allowed moves. See [Declarative Rules](./02-entities-and-storage.md#-declarative-rules). Conditions beyond these (for example comparing two fields) still belong in a `beforeUpdate` hook that checks both current and proposed state.
 
 ---
 

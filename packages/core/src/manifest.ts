@@ -3,21 +3,50 @@ import type {
   ActionEffect,
   EmbodyPlugin,
   EntityDefinition,
+  EntityPolicyDefinition,
   WorkflowDefinition,
 } from "./contracts.js";
+import { compileEntity, generatedEntityActions } from "./entities.js";
 import { compileWorkflow } from "./workflows.js";
 import { DuplicateRegistrationError, ValidationError } from "./errors.js";
 import { formatTarget } from "./target.js";
 
 export type JsonSchema = Readonly<Record<string, unknown>>;
 
+/** Declarations as clients see them: enough to explain rules and drive generated views. */
+export interface EntityDeclarationsManifest {
+  readonly references?: readonly {
+    readonly field: string;
+    readonly to: string;
+    readonly many: boolean;
+    readonly onDelete: "restrict" | "cascade" | "nullify";
+  }[];
+  readonly states?: {
+    readonly field: string;
+    readonly values: readonly string[];
+    readonly transitions: Readonly<Record<string, readonly string[]>>;
+    readonly initial: readonly string[];
+    readonly requires: Readonly<Record<string, readonly string[]>>;
+  };
+  readonly concurrency?: "revision";
+  readonly ordered?: { readonly within?: string };
+  readonly archivable?: { readonly locksChildren: boolean };
+  readonly history?: { readonly on: string };
+  readonly policy?: EntityPolicyDefinition;
+  readonly display?: { readonly title?: string; readonly subtitle?: string };
+  readonly serverFields?: readonly string[];
+}
+
 export interface EntityManifest {
   readonly description?: string;
+  /** Stored shape, including server-owned fields added by declarations. */
   readonly schema: JsonSchema;
   readonly indexes: readonly string[];
   /** Declared conversions in order; the code is not part of the manifest. */
   readonly conversions?: readonly { readonly id: string; readonly reversible: boolean }[];
   readonly defaultSort?: { readonly field: string; readonly direction: "asc" | "desc" };
+  /** Present only when the entity uses declarations beyond its schema. */
+  readonly declarations?: EntityDeclarationsManifest;
 }
 
 export interface ActionPresentationManifest {
@@ -206,42 +235,14 @@ function generatedActions(
   entityName: string,
   definition: EntityDefinition,
 ): Record<string, ActionManifest> {
-  const id = z.uuid();
-  const list = z.object({
-    filter: z.record(z.string(), z.unknown()).optional(),
-    sort: z.object({ field: z.string(), direction: z.enum(["asc", "desc"]) }).optional(),
-    limit: z.number().int().min(1).max(100).default(20),
-    offset: z.number().int().min(0).default(0),
-  });
-  const descriptions: Record<string, string> = {
-    create: `Create ${definition.description ?? entityName}`,
-    get: `Get ${definition.description ?? entityName}`,
-    list: `List ${definition.description ?? entityName}`,
-    update: `Update ${definition.description ?? entityName}`,
-    delete: `Delete ${definition.description ?? entityName}`,
-  };
-  const schemas: Record<string, z.ZodType> = {
-    create: z.object({ data: definition.schema }),
-    get: z.object({ id }),
-    list,
-    update: z.object({ id, data: definition.schema.partial() }),
-    delete: z.object({ id }),
-  };
-  const effects: Record<string, Pick<ActionManifest, "effect" | "idempotent">> = {
-    create: { effect: "write" },
-    get: { effect: "read" },
-    list: { effect: "read" },
-    // Identical patches still run hooks and publish events; no retry-safety claim.
-    update: { effect: "write" },
-    delete: { effect: "destructive" },
-  };
+  const entity = compileEntity(pluginId, entityName, definition);
   return Object.fromEntries(
-    Object.entries(schemas).map(([operation, schema]) => [
+    Object.entries(generatedEntityActions(entity)).map(([operation, action]) => [
       formatTarget([pluginId, entityName, operation]),
       {
-        ...(descriptions[operation] === undefined ? {} : { description: descriptions[operation] }),
-        ...effects[operation],
-        inputSchema: jsonSchema(schema),
+        ...(action.description === undefined ? {} : { description: action.description }),
+        ...(action.effect === undefined ? {} : { effect: action.effect }),
+        inputSchema: jsonSchema(action.input),
         generated: true,
       },
     ]),
@@ -273,6 +274,48 @@ function conversionManifest(
   });
 }
 
+function declarationsManifest(
+  pluginId: string,
+  entityName: string,
+  definition: EntityDefinition,
+): EntityDeclarationsManifest | undefined {
+  const compiled = compileEntity(pluginId, entityName, definition).declarations;
+  const states = compiled.states;
+  const result: EntityDeclarationsManifest = {
+    ...(compiled.references.length === 0
+      ? {}
+      : {
+          references: compiled.references.map(({ field, to, many, onDelete }) => ({
+            field,
+            to,
+            many,
+            onDelete,
+          })),
+        }),
+    ...(states === undefined
+      ? {}
+      : {
+          states: {
+            field: states.field,
+            values: [...states.values],
+            transitions: Object.fromEntries(
+              [...states.transitions].map(([from, to]) => [from, [...to]]),
+            ),
+            initial: [...states.initial],
+            requires: states.requires,
+          },
+        }),
+    ...(compiled.concurrency ? { concurrency: "revision" as const } : {}),
+    ...(compiled.ordered === undefined ? {} : { ordered: compiled.ordered }),
+    ...(compiled.archivable === undefined ? {} : { archivable: compiled.archivable }),
+    ...(compiled.history === undefined ? {} : { history: compiled.history }),
+    ...(definition.policy === undefined ? {} : { policy: definition.policy }),
+    ...(definition.display === undefined ? {} : { display: definition.display }),
+    ...(compiled.serverFields.length === 0 ? {} : { serverFields: [...compiled.serverFields] }),
+  };
+  return Object.keys(result).length === 0 ? undefined : result;
+}
+
 export interface CompileManifestOptions {
   readonly app?: AppMetadata;
 }
@@ -295,14 +338,17 @@ export function compileManifest(
       const target = formatTarget([plugin.id, name]);
       if (entities[target] !== undefined)
         throw new DuplicateRegistrationError(`Duplicate entity: ${target}`);
+      const compiled = compileEntity(plugin.id, name, definition).declarations;
+      const declarations = declarationsManifest(plugin.id, name, definition);
       entities[target] = {
         ...(definition.description === undefined ? {} : { description: definition.description }),
-        schema: jsonSchema(definition.schema),
-        indexes: [...(definition.indexes ?? [])].sort(),
+        schema: jsonSchema(compiled.schema),
+        indexes: [...compiled.indexes],
         ...(definition.conversions?.length
           ? { conversions: conversionManifest(target, definition.conversions) }
           : {}),
-        ...(definition.defaultSort === undefined ? {} : { defaultSort: definition.defaultSort }),
+        ...(compiled.defaultSort === undefined ? {} : { defaultSort: compiled.defaultSort }),
+        ...(declarations === undefined ? {} : { declarations }),
       };
       for (const [actionTarget, action] of Object.entries(
         generatedActions(plugin.id, name, definition),

@@ -32,6 +32,7 @@ import {
   type DeadLetterRow,
   type EntityTransaction,
 } from "./entities.js";
+import { declarationHooks } from "./declarations.js";
 import {
   DEAD_LETTER_LIMIT,
   compileManifest,
@@ -245,6 +246,7 @@ export class Kernel {
     { readonly id: string; readonly handler: EventHandler }[]
   >();
   private readonly entities = new Map<string, CompiledEntity>();
+  private declarationHooks: ReturnType<typeof declarationHooks> = [];
   private readonly workflows = new Map<string, CompiledWorkflow>();
   private _manifest: AppManifest | undefined;
 
@@ -510,6 +512,8 @@ export class Kernel {
           const entity = compileEntity(plugin.id, name, definition);
           this.entities.set(entity.target, entity);
         }
+      // Resolve references now so a missing or ambiguous target fails boot, not the first write.
+      this.declarationHooks = declarationHooks([...this.entities.values()]);
       await this.options.storage.ensureSchema();
       this.phase("services");
       const serviceOverrides = (
@@ -557,6 +561,12 @@ export class Kernel {
     this.options.onPhase?.(phase);
   }
   private registerDefinitions(): void {
+    // Declarations run before plugin hooks, so plugin hooks see validated data.
+    for (const { key, id, handler } of this.declarationHooks) {
+      const handlers = this.hooks.get(key) ?? [];
+      handlers.push({ id, handler });
+      this.hooks.set(key, handlers);
+    }
     for (const plugin of this.sorted) {
       for (const [hook, handler] of Object.entries(plugin.hooks ?? {})) {
         const handlers = this.hooks.get(hook) ?? [];
@@ -738,6 +748,7 @@ export class Kernel {
     const entities: Record<string, EntityStoreAccessor<never>> = {};
     for (const entity of this.entities.values()) {
       const lifecycle = {
+        actor: { actorId: principal.actorId, actorType: principal.actorType },
         beforeCreate: (payload: unknown) =>
           this.runHooks(`${entity.target}.beforeCreate`, payload, context).then(() => undefined),
         afterCreate: (payload: unknown) =>

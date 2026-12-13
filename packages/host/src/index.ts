@@ -29,8 +29,16 @@ import {
   type PlatformInvokerVerifier,
 } from "@embody/auth";
 import { PostgresStorage, SqliteStorage, type StorageConnection } from "@embody/storage";
-import { GENUI_MIME_TYPE, genUiResourceIntegrity, type GenUiDefinition } from "@embody/genui";
+import {
+  GENUI_MIME_TYPE,
+  genUiResourceIntegrity,
+  withDeclaredViews,
+  type CollectionView,
+  type GenUiDefinition,
+  type GenUiTheme,
+} from "@embody/genui";
 import { compileHostPresentation, type HostPresentation } from "./presentation.js";
+import { resolveAppDefinition } from "./conventions.js";
 
 export {
   compileHostPresentation,
@@ -74,6 +82,12 @@ import {
 } from "./events.js";
 
 export { WorkflowWorker, type WorkflowWorkerOptions } from "./workflows.js";
+export {
+  appIdFromName,
+  resolveAppDefinition,
+  type AppConventionFields,
+  type ResolveAppOptions,
+} from "./conventions.js";
 export {
   MAX_TASK_TOKEN_BYTES,
   MemoryTaskQueue,
@@ -702,9 +716,29 @@ export function createHost(options: HostOptions): EmbodyHost {
 
 export interface AppDefinition {
   readonly genui?: GenUiDefinition;
-  readonly appId: string;
-  readonly version: string;
+  /**
+   * Lowercase letters, digits and hyphens. Defaults to the nearest `package.json` name without
+   * its npm scope, then the directory name (`resolveAppDefinition`).
+   */
+  readonly appId?: string;
+  /** Defaults to the nearest `package.json` version, then `0.0.0`. */
+  readonly version?: string;
   readonly plugins: readonly EmbodyPlugin[];
+  /** Listening port when `PORT` is unset. Default 8080 (`embody dev` assigns its own). */
+  readonly port?: number;
+  /**
+   * Reference-profile SQLite file when neither `DATABASE_FILE` nor `DATABASE_URL` is set.
+   * Default `.embody/app.sqlite`. Ignored by the hosted profile, which needs PostgreSQL.
+   */
+  readonly sqlitePath?: string;
+  /**
+   * Declared views. Present (even `{}`), it adds a list and a detail view for every entity, and
+   * each `collection(...)` here becomes a view of its own; all are generated read actions under
+   * the `views` plugin, bound to the prebuilt document view.
+   */
+  readonly views?: Readonly<Record<string, CollectionView>>;
+  /** Design tokens for the generated views. */
+  readonly theme?: GenUiTheme;
   /** Human-readable name shown by MCP clients, at most 80 characters. */
   readonly title?: string;
   /** Plain-text summary of what the app does, at most 500 characters. */
@@ -945,10 +979,26 @@ function parseEventDestinations(
  * custom deployments.
  */
 export async function createAppHost(
-  definition: AppDefinition,
+  app: AppDefinition,
   options: AppHostRuntimeOptions = {},
 ): Promise<AppHostRuntime> {
-  const environment = parseAppEnvironment(options.env);
+  const definition = withDeclaredViews(resolveAppDefinition(app));
+  if (
+    definition.port !== undefined &&
+    (!Number.isInteger(definition.port) || definition.port < 0 || definition.port > 65535)
+  )
+    throw new Error("port must be an integer from 0 to 65535");
+  const input = options.env ?? process.env;
+  const parsed = parseAppEnvironment(input);
+  const environment: AppEnvironment = {
+    ...parsed,
+    ...(input["PORT"] === undefined && definition.port !== undefined
+      ? { PORT: definition.port }
+      : {}),
+    ...(input["DATABASE_FILE"] === undefined && definition.sqlitePath !== undefined
+      ? { DATABASE_FILE: definition.sqlitePath }
+      : {}),
+  };
   const hosted = environment.EMBODY_HOST_PROFILE === "hosted";
   const durable = hosted && environment.EMBODY_HOSTED_PROFILE === "durable";
   if (hosted) {
@@ -998,12 +1048,12 @@ export async function createAppHost(
     if (filename !== ":memory:") await mkdir(dirname(filename), { recursive: true });
     storage = new SqliteStorage({ filename });
   }
-  const app = appMetadataOf(definition);
+  const metadata = appMetadataOf(definition);
   const kernel = new Kernel({
     plugins: definition.plugins,
     profile: durable ? "durable" : hosted ? "request-only" : "reference",
     storage,
-    ...(app === undefined ? {} : { app }),
+    ...(metadata === undefined ? {} : { app: metadata }),
   });
   await kernel.boot();
   let presentation: HostPresentation;
@@ -1203,4 +1253,36 @@ export async function createAppHost(
     },
     stop,
   };
+}
+
+export interface RunAppOptions extends AppHostRuntimeOptions {
+  /** Receives the listening URL; defaults to printing it on stdout. */
+  readonly onListening?: (url: string) => void;
+  /** Stop on SIGINT and SIGTERM (default true). */
+  readonly handleSignals?: boolean;
+}
+
+/**
+ * Starts an app host the conventional way: create, listen, report the URL and stop cleanly on
+ * SIGINT or SIGTERM. `embody start` uses it, so apps need no entry file of their own.
+ */
+export async function runApp(
+  definition: AppDefinition,
+  options: RunAppOptions = {},
+): Promise<AppHostRuntime> {
+  const { onListening, handleSignals = true, ...hostOptions } = options;
+  const runtime = await createAppHost(definition, hostOptions);
+  const url = await runtime.start();
+  (onListening ?? ((value: string) => console.log(value)))(url);
+  if (handleSignals) {
+    const close = (): void => {
+      void runtime.stop().catch((error: unknown) => {
+        console.error(error);
+        process.exitCode = 1;
+      });
+    };
+    process.once("SIGINT", close);
+    process.once("SIGTERM", close);
+  }
+  return runtime;
 }

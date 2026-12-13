@@ -1,0 +1,70 @@
+{
+  "name": "@embody/plugins",
+  "version": "0.1.0",
+  "description": "First-party Embody plugins that attach to other plugins' entities: comments, activity log, preferences, labels, attachments and checklists.",
+  "license": "Elastic-2.0",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/embodyapp/embody.git",
+    "directory": "packages/plugins"
+  },
+  "homepage": "https://github.com/embodyapp/embody#readme",
+  "bugs": "https://github.com/embodyapp/embody/issues",
+  "type": "module",
+  "sideEffects": false,
+  "files": [
+    "dist",
+    "README.md",
+    "NOTICE"
+  ],
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    },
+    "./comments": {
+      "types": "./dist/comments.d.ts",
+      "import": "./dist/comments.js"
+    },
+    "./activity-log": {
+      "types": "./dist/activity-log.d.ts",
+      "import": "./dist/activity-log.js"
+    },
+    "./preferences": {
+      "types": "./dist/preferences.d.ts",
+      "import": "./dist/preferences.js"
+    },
+    "./labels": {
+      "types": "./dist/labels.d.ts",
+      "import": "./dist/labels.js"
+    },
+    "./attachments": {
+      "types": "./dist/attachments.d.ts",
+      "import": "./dist/attachments.js"
+    },
+    "./checklists": {
+      "types": "./dist/checklists.d.ts",
+      "import": "./dist/checklists.js"
+    }
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "clean": "rm -rf dist tsconfig.tsbuildinfo",
+    "test": "vitest run",
+    "typecheck": "tsc -p tsconfig.json --noEmit"
+  },
+  "engines": {
+    "node": "^22.0.0 || ^24.0.0"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "dependencies": {
+    "@embody/core": "workspace:*"
+  },
+  "devDependencies": {
+    "@embody/testing": "workspace:*",
+    "@types/node": "^22.20.1",
+    "vitest": "^4.1.11"
+  }
+}

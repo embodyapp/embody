@@ -7,15 +7,29 @@ import { createGenUiController, type GenUiController } from "./controller.js";
 import { mountGenUiWeb, type GenUiWebView } from "./web.js";
 import { resolveGenUiPayload, type GenUiPayloadBinding } from "./payload.js";
 import type { GenUiDocument } from "./document.js";
-export interface GenUiAppRuntimeOptions {
-  readonly container: HTMLElement;
-  readonly status: HTMLElement;
+/** Which targets a view reads and calls, and the MCP tool name of each. */
+export interface GenUiAppTargets {
   readonly readTarget: string;
+  /** Input of the read target when refreshing. Defaults to `{}`. */
+  readonly readInput?: Readonly<Record<string, unknown>>;
   readonly readTargets: readonly string[];
   readonly tools: Readonly<Record<string, string>>;
+}
+export type GenUiAppRuntimeOptions = {
+  readonly container: HTMLElement;
+  readonly status: HTMLElement;
   readonly present: (target: string, props: unknown) => unknown;
   readonly bindings: (document: GenUiDocument) => Readonly<Record<string, GenUiPayloadBinding>>;
-}
+} & (
+  | GenUiAppTargets
+  | {
+      /**
+       * Derives the targets from the first tool result (trusted props of a generated view) and
+       * the name of the tool that produced it, when the host reports it.
+       */
+      readonly fromResult: (props: unknown, toolName: string | undefined) => GenUiAppTargets;
+    }
+);
 /** Official result-attached standard App. Installed app code owns composition; resources contain no props. */
 export async function startGenUiApp(
   options: GenUiAppRuntimeOptions,
@@ -32,6 +46,7 @@ export async function startGenUiApp(
   review.textContent = "Discard draft and accept current state";
   review.hidden = true;
   let pendingDocument: GenUiDocument | undefined;
+  let targets: GenUiAppTargets | undefined = "fromResult" in options ? undefined : options;
   function context(value: unknown) {
     if (!value || disposed || typeof value !== "object" || Array.isArray(value)) return;
     if ("theme" in value && (value.theme === "dark" || value.theme === "light"))
@@ -63,7 +78,7 @@ export async function startGenUiApp(
     input: unknown,
     signal: AbortSignal,
   ): Promise<unknown> => {
-    const name = options.tools[target];
+    const name = targets?.tools[target];
     const capabilities: unknown = app.getHostCapabilities();
     if (
       !name ||
@@ -111,11 +126,18 @@ export async function startGenUiApp(
         (text?.type === "text" && typeof text.text === "string" && text.text.length <= 1_048_576
           ? (JSON.parse(text.text) as unknown)
           : undefined);
+      if ("fromResult" in options) {
+        const context = app.getHostContext() as
+          { readonly toolInfo?: { readonly tool?: { readonly name?: unknown } } } | undefined;
+        const toolName = context?.toolInfo?.tool?.name;
+        targets = options.fromResult(props, typeof toolName === "string" ? toolName : undefined);
+      }
+      const resolved = targets!;
       controller = createGenUiController({
-        document: options.present(options.readTarget, props),
-        callableTargets: Object.keys(options.tools),
-        readTargets: options.readTargets,
-        refresh: { target: options.readTarget, input: {} },
+        document: options.present(resolved.readTarget, props),
+        callableTargets: Object.keys(resolved.tools),
+        readTargets: resolved.readTargets,
+        refresh: { target: resolved.readTarget, input: resolved.readInput ?? {} },
         present: options.present,
         resolveAction: (id, values) =>
           resolveGenUiPayload(options.bindings(controller!.document)[id], values),

@@ -76,3 +76,59 @@ export async function startMcpBridge(options: McpBridgeOptions): Promise<McpBrid
     },
   };
 }
+
+export interface McpProxyOptions {
+  readonly url: URL;
+  readonly token: string;
+  /** Primarily useful for embedding and tests. Defaults to process stdio. */
+  readonly localTransport?: Transport;
+}
+
+/**
+ * Forwards every MCP message unchanged between a local stdio client and a Streamable HTTP
+ * endpoint, so resources and MCP Apps (GenUI) views pass through as well as tools. Used by
+ * `embody mcp --dev`, which reads the rotating local gateway credential at launch.
+ */
+export async function startMcpProxy(options: McpProxyOptions): Promise<McpBridge> {
+  if (options.url.protocol !== "http:" && options.url.protocol !== "https:")
+    throw new Error("MCP URL must use http or https");
+  const remote = new StreamableHTTPClientTransport(options.url, {
+    requestInit: { headers: { authorization: `Bearer ${options.token}` } },
+  }) as unknown as Transport & { setProtocolVersion(version: string): void };
+  const local: Transport = options.localTransport ?? new StdioServerTransport();
+  let closing: Promise<void> | undefined;
+  const close = (): Promise<void> => {
+    if (closing === undefined) {
+      // Set before closing: each transport's close may call back into this function.
+      let done!: () => void;
+      closing = new Promise<void>((resolve) => (done = resolve));
+      void Promise.allSettled([remote.close(), local.close()]).then(() => done());
+    }
+    return closing;
+  };
+  let queue = Promise.resolve();
+  local.onmessage = (message) => {
+    queue = queue
+      .then(() => remote.send(message))
+      .catch(async () => {
+        if ("id" in message && "method" in message)
+          await local
+            .send({
+              jsonrpc: "2.0",
+              id: message.id,
+              error: { code: -32603, message: "The local Embody gateway is not reachable." },
+            })
+            .catch(() => undefined);
+      });
+  };
+  remote.onmessage = (message) => {
+    const result = (message as { result?: { protocolVersion?: unknown } }).result;
+    if (typeof result?.protocolVersion === "string")
+      remote.setProtocolVersion(result.protocolVersion);
+    void local.send(message).catch(() => undefined);
+  };
+  local.onclose = () => void close();
+  await remote.start();
+  await local.start();
+  return { close };
+}

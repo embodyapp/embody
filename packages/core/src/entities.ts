@@ -3,12 +3,22 @@ import { z } from "zod";
 import type {
   ActionDefinition,
   EntityDefinition,
+  EntityListAllOptions,
   EntityListOptions,
   EntityRecord,
   EntityStoreAccessor,
   KernelContext,
 } from "./contracts.js";
-import { NotFoundError, ValidationError } from "./errors.js";
+import {
+  accessRuleText,
+  compileDeclarations,
+  moveRecord,
+  prepareCreate,
+  prepareUpdate,
+  type CompiledDeclarations,
+  type EntityActor,
+} from "./declarations.js";
+import { ConflictError, NotFoundError, ValidationError } from "./errors.js";
 import { formatTarget } from "./target.js";
 import type { WorkflowRepositoryPort } from "./workflows.js";
 
@@ -21,6 +31,8 @@ export interface EntityLifecycle {
   beforeDelete?(payload: unknown): Promise<void>;
   afterDelete?(payload: unknown): Promise<void>;
   publish?(eventName: string, payload: unknown): Promise<void>;
+  /** The caller, used to attribute history records. */
+  readonly actor?: EntityActor;
 }
 
 /** The outbox fields dead-letter controls read; never the payload. */
@@ -100,6 +112,8 @@ export interface CompiledEntity<TData extends Record<string, unknown> = Record<s
   readonly target: string;
   readonly entityType: string;
   readonly definition: EntityDefinition<z.ZodObject>;
+  /** Normalized declarations, including the stored schema with server-owned fields. */
+  readonly declarations: CompiledDeclarations;
   createStore(orgId: string, transaction: EntityTransaction): EntityStoreAccessor<TData>;
 }
 
@@ -193,7 +207,14 @@ class Store<TData extends Record<string, unknown>> implements EntityStoreAccesso
   ) {}
 
   public async create(data: TData): Promise<EntityRecord<TData>> {
-    const normalized = parse(this.entity.definition.schema, data) as TData;
+    const normalized = parse(this.entity.declarations.schema, data) as TData;
+    await prepareCreate(
+      this.entity.declarations,
+      data,
+      normalized,
+      this,
+      this.transaction.lifecycle?.actor,
+    );
     await this.transaction.lifecycle?.beforeCreate?.({ data: normalized });
     const created = await this.transaction.entities.create(this.orgId, this.entity.entityType, {
       data: normalized,
@@ -222,15 +243,39 @@ class Store<TData extends Record<string, unknown>> implements EntityStoreAccesso
       this.entity.entityType,
       validateListOptions(
         options,
-        this.entity.definition.schema,
-        this.entity.definition.defaultSort,
+        this.entity.declarations.schema,
+        this.entity.declarations.defaultSort,
       ),
     );
   }
+  public async listAll(
+    options: EntityListAllOptions<TData> = {},
+  ): Promise<readonly EntityRecord<TData>[]> {
+    const max = options.max ?? 1000;
+    if (!Number.isInteger(max) || max < 1 || max > 10000)
+      throw new ValidationError("max must be an integer from 1 to 10000", [
+        { path: ["max"], message: "Out of range" },
+      ]);
+    const rows: EntityRecord<TData>[] = [];
+    for (let offset = 0; ; offset += 100) {
+      const page = await this.list({
+        ...(options.filter === undefined ? {} : { filter: options.filter }),
+        ...(options.sort === undefined ? {} : { sort: options.sort }),
+        limit: 100,
+        offset,
+      });
+      rows.push(...page);
+      if (rows.length > max)
+        throw new ConflictError(
+          `More than ${max} ${this.entity.entityType} records match; narrow the filter`,
+        );
+      if (page.length < 100) return rows;
+    }
+  }
   public async update(id: string, patch: Partial<TData>): Promise<EntityRecord<TData>> {
     const current = await this.get(id);
-    const data = this.validateUpdate(current, patch);
-    return this.applyUpdate(current, patch, data);
+    const { effective, data } = await this.validateUpdate(current, patch);
+    return this.applyUpdate(current, effective, data);
   }
   public async updateMany(
     updates: readonly { readonly id: string; readonly data: Partial<TData> }[],
@@ -242,16 +287,32 @@ class Store<TData extends Record<string, unknown>> implements EntityStoreAccesso
 
     // Resolve ownership/existence and validate every merged record before the first mutation.
     const current = await this.getMany(updates.map(({ id }) => id));
-    const data = updates.map((update, index) => this.validateUpdate(current[index]!, update.data));
+    const prepared: { effective: Partial<TData>; data: TData }[] = [];
+    for (const [index, update] of updates.entries())
+      prepared.push(await this.validateUpdate(current[index]!, update.data));
     const result: EntityRecord<TData>[] = [];
     for (let index = 0; index < updates.length; index++)
-      result.push(await this.applyUpdate(current[index]!, updates[index]!.data, data[index]!));
+      result.push(
+        await this.applyUpdate(current[index]!, prepared[index]!.effective, prepared[index]!.data),
+      );
     return result;
   }
-  private validateUpdate(current: EntityRecord<TData>, patch: Partial<TData>): TData {
+  private async validateUpdate(
+    current: EntityRecord<TData>,
+    patch: Partial<TData>,
+  ): Promise<{ effective: Partial<TData>; data: TData }> {
     if (Object.keys(patch).length === 0)
       throw new ValidationError("Entity patch must not be empty");
-    return parse(this.entity.definition.schema, { ...current.data, ...patch }) as TData;
+    const effective = (await prepareUpdate(
+      this.entity.declarations,
+      current,
+      patch,
+      this,
+    )) as Partial<TData>;
+    return {
+      effective,
+      data: parse(this.entity.declarations.schema, { ...current.data, ...effective }) as TData,
+    };
   }
   private async applyUpdate(
     current: EntityRecord<TData>,
@@ -285,41 +346,254 @@ class Store<TData extends Record<string, unknown>> implements EntityStoreAccesso
   }
 }
 
+/** Generated actions for one entity, shared by the kernel and the manifest. */
 export function generatedEntityActions(
   entity: CompiledEntity,
 ): Readonly<Record<string, ActionDefinition>> {
+  const declarations = entity.declarations;
+  const noun = entity.definition.description ?? entity.entityType;
   const id = z.uuid();
-  const list = z.object({
-    filter: z.record(z.string(), z.unknown()).optional(),
-    sort: z.object({ field: z.string(), direction: z.enum(["asc", "desc"]) }).optional(),
-    limit: z.number().int().min(1).max(100).default(20),
-    offset: z.number().int().min(0).default(0),
-  });
+  const expectedRevision = declarations.concurrency
+    ? { expectedRevision: z.number().int().nonnegative() }
+    : {};
   const store = (context: KernelContext): EntityStoreAccessor => {
     const value = context.entities[entity.entityType];
     if (value === undefined)
       throw new ValidationError(`Entity store is unavailable: ${entity.target}`);
     return value;
   };
-  return {
+  const describe = (text: string, ...rules: (string | undefined)[]): string =>
+    [text, ...rules.filter((rule) => rule !== undefined)].join(" ");
+  const revisionText = declarations.concurrency
+    ? "Pass the revision you last read as expectedRevision; if it changed, read again and retry."
+    : undefined;
+  const current = async (
+    context: KernelContext,
+    recordId: string,
+    revision: number | undefined,
+  ): Promise<EntityRecord> => {
+    const record = await store(context).get(recordId);
+    if (revision !== undefined && record.data["revision"] !== revision)
+      throw new ConflictError(
+        `This ${entity.entityType} changed since you read it (now revision ${String(record.data["revision"])}). Read it again and retry.`,
+      );
+    return record;
+  };
+
+  const actions: Record<string, ActionDefinition> = {
     create: {
-      input: z.object({ data: entity.definition.schema }),
+      description: describe(
+        `Create ${noun}`,
+        accessRuleText(declarations.policy.create),
+        declarations.states === undefined ||
+          declarations.states.initial.size === declarations.states.values.length
+          ? undefined
+          : `New records start in ${[...declarations.states.initial].join(" or ")}.`,
+      ),
+      effect: "write",
+      input: z.object({ data: declarations.createInput }),
       handler: ({ data }, context) => store(context).create(data),
     },
     get: {
+      description: `Get ${noun}`,
+      effect: "read",
       input: z.object({ id }),
       handler: ({ id: recordId }, context) => store(context).get(recordId),
     },
-    list: { input: list, handler: (input, context) => store(context).list(input) },
-    update: {
-      input: z.object({ id, data: entity.definition.schema.partial() }),
-      handler: ({ id: recordId, data }, context) => store(context).update(recordId, data),
-    },
-    delete: {
-      input: z.object({ id }),
-      handler: ({ id: recordId }, context) => store(context).delete(recordId),
+    list: {
+      description: describe(
+        `List ${noun}`,
+        declarations.archivable === undefined
+          ? undefined
+          : "Archived records are hidden unless includeArchived is true.",
+      ),
+      effect: "read",
+      input: z.object({
+        filter: z.record(z.string(), z.unknown()).optional(),
+        sort: z.object({ field: z.string(), direction: z.enum(["asc", "desc"]) }).optional(),
+        limit: z.number().int().min(1).max(100).default(20),
+        offset: z.number().int().min(0).default(0),
+        ...(declarations.archivable === undefined
+          ? {}
+          : { includeArchived: z.boolean().default(false) }),
+      }),
+      handler: (input, context) => {
+        const { includeArchived, filter, ...options } = input as {
+          includeArchived?: boolean;
+          filter?: Record<string, unknown>;
+          sort?: { field: string; direction: "asc" | "desc" };
+          limit: number;
+          offset: number;
+        };
+        const hideArchived =
+          declarations.archivable !== undefined &&
+          includeArchived !== true &&
+          filter?.["archived"] === undefined;
+        const merged = hideArchived ? { ...filter, archived: false } : filter;
+        return store(context).list({
+          ...options,
+          ...(merged === undefined ? {} : { filter: merged }),
+        });
+      },
     },
   };
+  if (declarations.history === undefined) {
+    actions["update"] = {
+      description: describe(
+        `Update ${noun}`,
+        declarations.states === undefined
+          ? undefined
+          : `Change ${declarations.states.field} with transition.`,
+        accessRuleText(declarations.policy.update),
+        revisionText,
+      ),
+      // Identical patches still run hooks and publish events; no retry-safety claim.
+      effect: "write",
+      input: z.object({ id, data: declarations.patchInput, ...expectedRevision }),
+      handler: async (input, context) => {
+        const {
+          id: recordId,
+          data,
+          expectedRevision: revision,
+        } = input as {
+          id: string;
+          data: Record<string, unknown>;
+          expectedRevision?: number;
+        };
+        await current(context, recordId, revision);
+        return store(context).update(recordId, data);
+      },
+    };
+    if (declarations.policy.delete !== "never")
+      actions["delete"] = {
+        description: describe(`Delete ${noun}`, accessRuleText(declarations.policy.delete)),
+        effect: "destructive",
+        input: z.object({ id }),
+        handler: ({ id: recordId }, context) => store(context).delete(recordId),
+      };
+  }
+
+  const states = declarations.states;
+  if (states !== undefined) {
+    const requiredFields = [...new Set(Object.values(states.requires).flat())];
+    const shape = declarations.patchInput.shape as Record<string, z.ZodType>;
+    const transitionText = [...states.transitions.entries()]
+      .map(([from, to]) => `${from} → ${to.size ? [...to].join(", ") : "(final)"}`)
+      .join("; ");
+    const requiredText = Object.entries(states.requires)
+      .map(([state, names]) => `${state} requires ${names.join(", ")}`)
+      .join("; ");
+    actions["transition"] = {
+      description: describe(
+        `Move ${noun} to another ${states.field}. Allowed: ${transitionText}.`,
+        requiredText ? `${requiredText}; pass them in data.` : undefined,
+        revisionText,
+      ),
+      effect: "write",
+      input: z.object({
+        id,
+        to: z.enum(states.values as [string, ...string[]]),
+        ...expectedRevision,
+        ...(requiredFields.length === 0
+          ? {}
+          : {
+              data: z
+                .object(Object.fromEntries(requiredFields.map((name) => [name, shape[name]!])))
+                .strict()
+                .optional(),
+            }),
+      }),
+      handler: async (input, context) => {
+        const {
+          id: recordId,
+          to,
+          data,
+          expectedRevision: revision,
+        } = input as {
+          id: string;
+          to: string;
+          data?: Record<string, unknown>;
+          expectedRevision?: number;
+        };
+        const record = await current(context, recordId, revision);
+        if (record.data[states.field] === to)
+          throw new ConflictError(`This ${entity.entityType} is already ${to}`);
+        return store(context).update(recordId, { ...data, [states.field]: to });
+      },
+    };
+  }
+
+  const ordered = declarations.ordered;
+  if (ordered !== undefined) {
+    const within = ordered.within;
+    actions["move"] = {
+      description: describe(
+        `Reorder ${noun}: place it before beforeId, or at the end when beforeId is null or omitted.`,
+        within === undefined ? undefined : `Pass ${within} to move it to another group.`,
+        revisionText,
+      ),
+      effect: "write",
+      input: z.object({
+        id,
+        beforeId: z.uuid().nullable().default(null),
+        ...expectedRevision,
+        ...(within === undefined
+          ? {}
+          : { [within]: (declarations.patchInput.shape as Record<string, z.ZodType>)[within]! }),
+      }),
+      handler: async (input, context) => {
+        const values = input as Record<string, unknown> & {
+          id: string;
+          beforeId: string | null;
+          expectedRevision?: number;
+        };
+        const record = await current(context, values.id, values.expectedRevision);
+        return moveRecord(
+          declarations,
+          store(context),
+          record,
+          values.beforeId,
+          within === undefined ? undefined : values[within],
+        );
+      },
+    };
+  }
+
+  if (declarations.archivable !== undefined) {
+    const toggle =
+      (archived: boolean) =>
+      async (input: unknown, context: KernelContext): Promise<EntityRecord> => {
+        const { id: recordId, expectedRevision: revision } = input as {
+          id: string;
+          expectedRevision?: number;
+        };
+        const record = await current(context, recordId, revision);
+        if (record.data["archived"] === archived)
+          throw new ConflictError(
+            `This ${entity.entityType} is already ${archived ? "archived" : "active"}`,
+          );
+        return store(context).update(recordId, { archived });
+      };
+    actions["archive"] = {
+      description: describe(
+        `Archive ${noun}. Archived records stay readable and can be restored.`,
+        declarations.archivable.locksChildren
+          ? "Records that reference it cannot change while it is archived."
+          : undefined,
+        revisionText,
+      ),
+      effect: "write",
+      input: z.object({ id, ...expectedRevision }),
+      handler: toggle(true),
+    };
+    actions["restore"] = {
+      description: describe(`Restore an archived ${noun}.`, revisionText),
+      effect: "write",
+      input: z.object({ id, ...expectedRevision }),
+      handler: toggle(false),
+    };
+  }
+  return actions;
 }
 
 export function compileEntity<TData extends Record<string, unknown>>(
@@ -344,6 +618,7 @@ export function compileEntity<TData extends Record<string, unknown>>(
     target,
     entityType,
     definition,
+    declarations: compileDeclarations(target, definition),
     createStore: (orgId, transaction) => new Store(compiled, orgId, transaction),
   };
   return compiled;

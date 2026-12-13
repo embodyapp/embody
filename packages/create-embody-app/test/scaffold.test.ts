@@ -9,7 +9,7 @@ afterEach(async () =>
   Promise.all(cleanup.splice(0).map((path) => rm(path, { recursive: true, force: true }))),
 );
 
-it("generates the documented safe starter layout", async () => {
+it("generates a declarations-only starter with one Embody dependency", async () => {
   const root = await mkdtemp(join(tmpdir(), "embody-scaffold-"));
   cleanup.push(root);
   const app = await createApp({
@@ -17,10 +17,27 @@ it("generates the documented safe starter layout", async () => {
     destination: join(root, "my-agent"),
     noInstall: true,
   });
-  expect(app.files).toContain("embody.config.ts");
-  expect(await readFile(join(app.directory, "Dockerfile"), "utf8")).toContain("HEALTHCHECK");
-  expect(await readFile(join(app.directory, "embody.config.ts"), "utf8")).toContain("defineApp");
-  expect(await readFile(join(app.directory, "src/index.ts"), "utf8")).toContain("createAppHost");
+  expect([...app.files].sort()).toEqual([
+    ".dockerignore",
+    ".env.example",
+    ".gitignore",
+    "Dockerfile",
+    "README.md",
+    "embody.config.ts",
+    "package.json",
+    "src/app.test.ts",
+    "src/app.ts",
+    "tsconfig.json",
+  ]);
+  expect(app.files.some((file) => file === "src/index.ts" || file.startsWith("scripts/"))).toBe(
+    false,
+  );
+  const config = await readFile(join(app.directory, "embody.config.ts"), "utf8");
+  expect(config).toContain('import { defineApp } from "embody"');
+  expect(config).not.toContain("appId");
+  expect(await readFile(join(app.directory, "Dockerfile"), "utf8")).toContain(
+    'CMD ["node_modules/.bin/embody", "start"]',
+  );
   const packageJson = JSON.parse(
     await readFile(join(app.directory, "package.json"), "utf8"),
   ) as Record<string, unknown>;
@@ -31,14 +48,14 @@ it("generates the documented safe starter layout", async () => {
   expect(packageJson).toMatchObject({
     private: true,
     license: "UNLICENSED",
-    scripts: { prestart: "pnpm build" },
-    dependencies: {
-      "@embody/cli": `^${scaffolderPackage.version}`,
-      "@embody/core": `^${scaffolderPackage.version}`,
-      "@embody/host": `^${scaffolderPackage.version}`,
-    },
-    devDependencies: { "@embody/testing": `^${scaffolderPackage.version}` },
+    scripts: { dev: "embody dev", start: "embody start" },
+    dependencies: { embody: `^${scaffolderPackage.version}` },
   });
+  expect(Object.keys(packageJson["dependencies"] as object)).toEqual(["embody"]);
+  expect(
+    Object.keys(packageJson["devDependencies"] as object).filter((name) => name.includes("embody")),
+  ).toEqual([]);
+  expect(packageJson["scripts"]).not.toHaveProperty("build");
   expect(await readFile(join(app.directory, "README.md"), "utf8")).toContain(
     "belongs to its creator",
   );

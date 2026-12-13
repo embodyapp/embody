@@ -166,8 +166,8 @@ export const appManifestSchema: z.ZodObject<{
         protocolVersion: z.ZodLiteral<1>;
         id: z.ZodString;
         kind: z.ZodEnum<{
-            standard: "standard";
             custom: "custom";
+            standard: "standard";
         }>;
         description: z.ZodOptional<z.ZodString>;
         propsSchema: z.ZodRecord<z.ZodString, z.ZodUnknown>;
@@ -197,6 +197,19 @@ export const appMetadataSchema: z.ZodObject<{
     description: z.ZodOptional<z.ZodString>;
     instructions: z.ZodOptional<z.ZodString>;
 }, z.core.$strict>;
+
+// @public
+export function assertAcyclic(options: {
+    readonly store: {
+        get(id: string): Promise<{
+            readonly data: object;
+        }>;
+    };
+    readonly id: string;
+    readonly field: string;
+    readonly next: string | readonly string[] | null | undefined;
+    readonly max?: number;
+}): Promise<void>;
 
 // @public
 export function assertDurablePlugins(plugins: readonly EmbodyPlugin[]): void;
@@ -240,15 +253,81 @@ export type CheckedPluginDefinition<TPlugin> = TPlugin extends {
 } : unknown;
 
 // @public (undocumented)
+export interface CompiledDeclarations {
+    // (undocumented)
+    readonly archivable?: {
+        readonly locksChildren: boolean;
+    };
+    // (undocumented)
+    readonly concurrency: boolean;
+    readonly createInput: z.ZodObject;
+    // (undocumented)
+    readonly defaultSort?: {
+        readonly field: string;
+        readonly direction: "asc" | "desc";
+    };
+    // (undocumented)
+    readonly history?: {
+        readonly on: string;
+    };
+    // (undocumented)
+    readonly indexes: readonly string[];
+    // (undocumented)
+    readonly ordered?: {
+        readonly within?: string;
+    };
+    readonly patchInput: z.ZodObject;
+    // (undocumented)
+    readonly policy: EntityPolicyDefinition;
+    // (undocumented)
+    readonly references: readonly CompiledReference[];
+    readonly schema: z.ZodObject;
+    readonly serverFields: readonly string[];
+    // (undocumented)
+    readonly states?: CompiledStates;
+}
+
+// @public (undocumented)
 export interface CompiledEntity<TData extends Record<string, unknown> = Record<string, unknown>> {
     // (undocumented)
     createStore(orgId: string, transaction: EntityTransaction): EntityStoreAccessor<TData>;
+    readonly declarations: CompiledDeclarations;
     // (undocumented)
     readonly definition: EntityDefinition<z.ZodObject>;
     // (undocumented)
     readonly entityType: string;
     // (undocumented)
     readonly target: string;
+}
+
+// @public (undocumented)
+export interface CompiledReference {
+    // (undocumented)
+    readonly field: string;
+    // (undocumented)
+    readonly many: boolean;
+    // (undocumented)
+    readonly nullable: boolean;
+    // (undocumented)
+    readonly onDelete: ReferenceDeleteBehavior;
+    // (undocumented)
+    readonly to: string;
+}
+
+// @public (undocumented)
+export interface CompiledStates {
+    // (undocumented)
+    readonly clears: Readonly<Record<string, readonly (readonly [string, unknown])[]>>;
+    // (undocumented)
+    readonly field: string;
+    // (undocumented)
+    readonly initial: ReadonlySet<string>;
+    // (undocumented)
+    readonly requires: Readonly<Record<string, readonly string[]>>;
+    // (undocumented)
+    readonly transitions: ReadonlyMap<string, ReadonlySet<string>>;
+    // (undocumented)
+    readonly values: readonly string[];
 }
 
 // @public (undocumented)
@@ -410,6 +489,20 @@ export interface EmbodyPlugin<TConfig = unknown, TEntities extends Readonly<Reco
     readonly workflows?: Readonly<Record<string, WorkflowDefinition>>;
 }
 
+// @public
+export type EntityAccessRule = "never" | {
+    readonly actorType?: ActorType | readonly ActorType[];
+    readonly role?: string;
+};
+
+// @public (undocumented)
+export interface EntityActor {
+    // (undocumented)
+    readonly actorId: string;
+    // (undocumented)
+    readonly actorType: ActorType;
+}
+
 // @public (undocumented)
 export interface EntityBulkUpdate<TData> {
     // (undocumented)
@@ -427,8 +520,54 @@ export interface EntityConversion {
     readonly up: (data: ConversionRecord) => ConversionRecord | Promise<ConversionRecord>;
 }
 
+// @public
+export interface EntityDeclarationsManifest {
+    // (undocumented)
+    readonly archivable?: {
+        readonly locksChildren: boolean;
+    };
+    // (undocumented)
+    readonly concurrency?: "revision";
+    // (undocumented)
+    readonly display?: {
+        readonly title?: string;
+        readonly subtitle?: string;
+    };
+    // (undocumented)
+    readonly history?: {
+        readonly on: string;
+    };
+    // (undocumented)
+    readonly ordered?: {
+        readonly within?: string;
+    };
+    // (undocumented)
+    readonly policy?: EntityPolicyDefinition;
+    // (undocumented)
+    readonly references?: readonly {
+        readonly field: string;
+        readonly to: string;
+        readonly many: boolean;
+        readonly onDelete: "restrict" | "cascade" | "nullify";
+    }[];
+    // (undocumented)
+    readonly serverFields?: readonly string[];
+    // (undocumented)
+    readonly states?: {
+        readonly field: string;
+        readonly values: readonly string[];
+        readonly transitions: Readonly<Record<string, readonly string[]>>;
+        readonly initial: readonly string[];
+        readonly requires: Readonly<Record<string, readonly string[]>>;
+    };
+}
+
 // @public (undocumented)
 export interface EntityDefinition<TSchema extends z.ZodObject = z.ZodObject> {
+    readonly archivable?: boolean | {
+        readonly locksChildren?: boolean;
+    };
+    readonly concurrency?: "revision";
     readonly conversions?: readonly EntityConversion[];
     // (undocumented)
     readonly defaultSort?: {
@@ -437,14 +576,28 @@ export interface EntityDefinition<TSchema extends z.ZodObject = z.ZodObject> {
     };
     // (undocumented)
     readonly description?: string;
+    readonly display?: {
+        readonly title?: keyof z.output<TSchema> & string;
+        readonly subtitle?: keyof z.output<TSchema> & string;
+    };
+    readonly history?: {
+        readonly on: keyof z.output<TSchema> & string;
+    };
     // (undocumented)
     readonly indexes?: readonly (keyof z.output<TSchema> & string)[];
+    readonly ordered?: true | {
+        readonly within?: keyof z.output<TSchema> & string;
+    };
+    // (undocumented)
+    readonly policy?: EntityPolicyDefinition;
     // (undocumented)
     readonly schema: TSchema;
+    readonly states?: EntityStatesDefinition<keyof z.output<TSchema> & string>;
 }
 
 // @public
 export interface EntityLifecycle {
+    readonly actor?: EntityActor;
     // (undocumented)
     afterCreate?(payload: unknown): Promise<void>;
     // (undocumented)
@@ -459,6 +612,18 @@ export interface EntityLifecycle {
     beforeUpdate?(payload: unknown): Promise<void>;
     // (undocumented)
     publish?(eventName: string, payload: unknown): Promise<void>;
+}
+
+// @public
+export interface EntityListAllOptions<TData> {
+    // (undocumented)
+    readonly filter?: Partial<TData>;
+    readonly max?: number;
+    // (undocumented)
+    readonly sort?: {
+        readonly field: keyof TData & string;
+        readonly direction: "asc" | "desc";
+    };
 }
 
 // @public (undocumented)
@@ -482,6 +647,7 @@ export interface EntityManifest {
         readonly id: string;
         readonly reversible: boolean;
     }[];
+    readonly declarations?: EntityDeclarationsManifest;
     // (undocumented)
     readonly defaultSort?: {
         readonly field: string;
@@ -491,8 +657,18 @@ export interface EntityManifest {
     readonly description?: string;
     // (undocumented)
     readonly indexes: readonly string[];
-    // (undocumented)
     readonly schema: JsonSchema;
+}
+
+// @public (undocumented)
+export interface EntityPolicyDefinition {
+    // (undocumented)
+    readonly create?: EntityAccessRule;
+    // (undocumented)
+    readonly delete?: EntityAccessRule;
+    readonly transition?: Readonly<Record<string, EntityAccessRule>>;
+    // (undocumented)
+    readonly update?: EntityAccessRule;
 }
 
 // @public (undocumented)
@@ -511,10 +687,41 @@ export interface EntityRecord<TData = Readonly<Record<string, unknown>>> {
     readonly updatedAt: string;
 }
 
-// @public (undocumented)
-export interface EntityStoreAccessor<TData = Record<string, unknown>> {
+// @public
+export type EntityServerFields<TDefinition> = (TDefinition extends {
+    readonly concurrency: "revision";
+} ? {
+    readonly revision: number;
+} : unknown) & (TDefinition extends {
+    readonly ordered: true | object;
+} ? {
+    readonly position: number;
+} : unknown) & (TDefinition extends {
+    readonly archivable: true | object;
+} ? {
+    readonly archived: boolean;
+} : unknown) & (TDefinition extends {
+    readonly history: object;
+} ? {
+    readonly sequence: number;
+    readonly authorId: string;
+    readonly authorType: ActorType;
+} : unknown);
+
+// @public
+export interface EntityStatesDefinition<TField extends string = string> {
+    readonly clears?: Readonly<Record<string, readonly string[]>>;
     // (undocumented)
-    create(data: TData): Promise<EntityRecord<TData>>;
+    readonly field: TField;
+    readonly initial?: readonly string[];
+    readonly requires?: Readonly<Record<string, readonly string[]>>;
+    readonly transitions: Readonly<Record<string, readonly string[]>>;
+}
+
+// @public (undocumented)
+export interface EntityStoreAccessor<TData = Record<string, unknown>, TCreate = TData> {
+    // (undocumented)
+    create(data: TCreate): Promise<EntityRecord<TData>>;
     // (undocumented)
     delete(id: string): Promise<EntityRecord<TData>>;
     // (undocumented)
@@ -522,6 +729,7 @@ export interface EntityStoreAccessor<TData = Record<string, unknown>> {
     getMany(ids: readonly string[]): Promise<readonly EntityRecord<TData>[]>;
     // (undocumented)
     list(options?: EntityListOptions<TData>): Promise<readonly EntityRecord<TData>[]>;
+    listAll(options?: EntityListAllOptions<TData>): Promise<readonly EntityRecord<TData>[]>;
     // (undocumented)
     update(id: string, data: Partial<TData>): Promise<EntityRecord<TData>>;
     updateMany(updates: readonly EntityBulkUpdate<TData>[]): Promise<readonly EntityRecord<TData>[]>;
@@ -720,7 +928,7 @@ export class ForbiddenError extends EmbodyError {
 // @public (undocumented)
 export function formatTarget(segments: readonly string[]): string;
 
-// @public (undocumented)
+// @public
 export function generatedEntityActions(entity: CompiledEntity): Readonly<Record<string, ActionDefinition>>;
 
 // @public (undocumented)
@@ -927,9 +1135,24 @@ export interface PluginDefinitionHelpers<TEntities extends Readonly<Record<strin
         readonly handler: (input: z.output<TInput>, ctx: TypedEntityContext<TEntities>) => unknown;
     };
     // (undocumented)
+    afterCreate<TEntity extends keyof TEntities & string>(this: void, entity: TEntity, handler: (payload: {
+        readonly record: EntityRecord<TypedEntityData<TEntities[TEntity]>>;
+    }, ctx: TypedEntityContext<TEntities>) => Promise<void> | void): PluginHookRegistration;
+    // (undocumented)
+    afterDelete<TEntity extends keyof TEntities & string>(this: void, entity: TEntity, handler: (payload: {
+        readonly deleted: EntityRecord<TypedEntityData<TEntities[TEntity]>>;
+    }, ctx: TypedEntityContext<TEntities>) => Promise<void> | void): PluginHookRegistration;
+    // (undocumented)
     afterUpdate<TEntity extends keyof TEntities & string>(this: void, entity: TEntity, handler: (payload: {
         readonly current: EntityRecord<TypedEntityData<TEntities[TEntity]>>;
         readonly updated: EntityRecord<TypedEntityData<TEntities[TEntity]>>;
+    }, ctx: TypedEntityContext<TEntities>) => Promise<void> | void): PluginHookRegistration;
+    beforeCreate<TEntity extends keyof TEntities & string>(this: void, entity: TEntity, handler: (payload: {
+        readonly data: TypedEntityData<TEntities[TEntity]>;
+    }, ctx: TypedEntityContext<TEntities>) => Promise<void> | void): PluginHookRegistration;
+    // (undocumented)
+    beforeDelete<TEntity extends keyof TEntities & string>(this: void, entity: TEntity, handler: (payload: {
+        readonly current: EntityRecord<TypedEntityData<TEntities[TEntity]>>;
     }, ctx: TypedEntityContext<TEntities>) => Promise<void> | void): PluginHookRegistration;
     // (undocumented)
     beforeUpdate<TEntity extends keyof TEntities & string>(this: void, entity: TEntity, handler: (payload: {
@@ -1047,6 +1270,19 @@ export class RateLimitedError extends EmbodyError {
     constructor(message?: string);
 }
 
+// @public
+export function ref(to: string, options?: {
+    readonly onDelete?: ReferenceDeleteBehavior;
+}): z.ZodUUID;
+
+// @public
+export type ReferenceDeleteBehavior = "restrict" | "cascade" | "nullify";
+
+// @public
+export function refs(to: string, options?: {
+    readonly onDelete?: "restrict" | "nullify";
+}): z.ZodArray<z.ZodUUID>;
+
 // @public (undocumented)
 export type RegistrationRequest = z.infer<typeof registrationRequestSchema>;
 
@@ -1120,8 +1356,8 @@ export const registrationRequestSchema: z.ZodObject<{
             protocolVersion: z.ZodLiteral<1>;
             id: z.ZodString;
             kind: z.ZodEnum<{
-                standard: "standard";
                 custom: "custom";
+                standard: "standard";
             }>;
             description: z.ZodOptional<z.ZodString>;
             propsSchema: z.ZodRecord<z.ZodString, z.ZodUnknown>;
@@ -1163,12 +1399,15 @@ export function toErrorEnvelope(error: unknown, requestId: string, environment?:
 // @public (undocumented)
 export type TypedEntityContext<TEntities extends Readonly<Record<string, EntityDefinition>>> = Omit<KernelContext, "entities"> & {
     readonly entities: {
-        readonly [TName in keyof TEntities]: TEntities[TName] extends EntityDefinition<infer TSchema> ? EntityStoreAccessor<z.output<TSchema>> : never;
+        readonly [TName in keyof TEntities]: EntityStoreAccessor<TypedEntityData<TEntities[TName]>, TypedEntityCreateData<TEntities[TName]>>;
     };
 };
 
-// @public (undocumented)
-export type TypedEntityData<TDefinition> = TDefinition extends EntityDefinition<infer TSchema> ? z.output<TSchema> : never;
+// @public
+export type TypedEntityCreateData<TDefinition> = TDefinition extends EntityDefinition<infer TSchema> ? z.input<TSchema> & Partial<EntityServerFields<TDefinition>> : never;
+
+// @public
+export type TypedEntityData<TDefinition> = TDefinition extends EntityDefinition<infer TSchema> ? z.output<TSchema> & EntityServerFields<TDefinition> : never;
 
 // @public (undocumented)
 export type TypedPluginBase<TId extends string, TEntities extends Readonly<Record<string, EntityDefinition>>> = Omit<EmbodyPlugin, "id" | "entities" | "actions" | "hooks"> & {

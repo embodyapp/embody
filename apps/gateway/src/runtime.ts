@@ -2,7 +2,12 @@ import { randomBytes, type webcrypto } from "node:crypto";
 import { createServer } from "node:http";
 import { Kernel } from "@embody/core";
 import { gatewayJwtVerifier } from "@embody/auth";
-import { compileHostPresentation, createHost, type AppDefinition } from "@embody/host";
+import {
+  compileHostPresentation,
+  createHost,
+  resolveAppDefinition,
+  type AppDefinition,
+} from "@embody/host";
 import {
   appKeyBytes,
   Breakers,
@@ -199,8 +204,9 @@ export async function startWorkspaceGateway(options: WorkspaceGatewayOptions) {
     });
   }
   /** Boots one app host behind the gateway's fetch and returns its registration. */
-  async function boot(spec: BundledAppSpec): Promise<BundledRegistration> {
+  async function boot(input: BundledAppSpec): Promise<BundledRegistration> {
     if (stopped) throw new Error("The gateway runtime is stopped");
+    const spec = { ...input, definition: resolveAppDefinition(input.definition) };
     const storage = queueTransactions(spec.storage);
     const kernel = new Kernel({ plugins: spec.definition.plugins, storage });
     await kernel.boot();
