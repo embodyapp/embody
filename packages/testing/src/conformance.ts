@@ -87,8 +87,7 @@ export async function runConformance(
     const transition = (policy as { transition?: Record<string, unknown> } | undefined)?.transition;
     rules.push(...Object.values(transition ?? {}));
     for (const rule of rules)
-      if (typeof rule === "object" && rule !== null && "role" in rule)
-        roles.add(String((rule).role));
+      if (typeof rule === "object" && rule !== null && "role" in rule) roles.add(String(rule.role));
   }
   const principal: Principal = {
     orgId: "conformance",
@@ -116,8 +115,7 @@ export async function runConformance(
 }
 
 function declarationsOf(manifest: AppManifest, target: string): Declarations {
-  return ((manifest.entities[target] as { declarations?: Declarations }).declarations ??
-    {});
+  return (manifest.entities[target] as { declarations?: Declarations }).declarations ?? {};
 }
 const qualify = (target: string, to: string) =>
   to.includes(".") ? to : `${target.split(".")[0]!}.${to}`;
