@@ -32,6 +32,8 @@ await main("m20", async () => {
         "packages/host/test/request-only.test.ts",
         "packages/host/test/request-only-postgres.test.ts",
         "packages/host/test/request-only-pool.test.ts",
+        // One-app-per-process server: runtime-role checks and request-bound outbox on PostgreSQL.
+        "packages/host/test/app-server.postgres.test.ts",
         "packages/storage/test/request-only.postgres.test.ts",
         "packages/create-embody-app/test",
         "--reporter=default",
