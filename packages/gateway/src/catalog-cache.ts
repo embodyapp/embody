@@ -27,6 +27,8 @@ export interface CatalogSource {
   index(workspaceId: string): Promise<{ id: string; revision: number }[]>;
   /** Full documents of these apps. */
   apps(workspaceId: string, ids: readonly string[]): Promise<CatalogApp[]>;
+  /** Whether an operator emergency stop currently covers this workspace. */
+  suspended?(workspaceId: string): Promise<boolean>;
 }
 
 /** The Postgres gateway store's tables, read with the platform runtime role. */
@@ -58,6 +60,13 @@ export function postgresCatalogSource(pool: pg.Pool): CatalogSource {
       }
       return found;
     },
+    async suspended(workspaceId) {
+      const { rows } = await pool.query<{ suspended: boolean }>(
+        "SELECT EXISTS (SELECT 1 FROM embody_platform_stops WHERE scope IN ('global', $1)) AS suspended",
+        [workspaceId],
+      );
+      return rows[0]?.suspended ?? false;
+    },
   };
 }
 
@@ -81,20 +90,29 @@ export class CachedGatewayStore implements GatewayStore {
 
   public async snapshot(workspaceId: string): Promise<WorkspaceSnapshot | null> {
     this.stats.probes++;
-    const revision = await this.source.revision(workspaceId);
+    const [revision, suspended] = await Promise.all([
+      this.source.revision(workspaceId),
+      this.source.suspended ? this.source.suspended(workspaceId) : Promise.resolve(false),
+    ]);
     if (revision === null) {
       this.cache.delete(workspaceId);
       return null;
     }
     const cached = this.cache.get(workspaceId);
-    if (cached?.revision === revision) return cached.snapshot;
-    const key = `${workspaceId}@${revision}`;
-    let pending = this.loading.get(key);
-    if (!pending) {
-      pending = this.reload(workspaceId, revision).finally(() => this.loading.delete(key));
-      this.loading.set(key, pending);
+    let snapshot: WorkspaceSnapshot | null;
+    if (cached?.revision === revision) {
+      snapshot = cached.snapshot;
+    } else {
+      const key = `${workspaceId}@${revision}`;
+      let pending = this.loading.get(key);
+      if (!pending) {
+        pending = this.reload(workspaceId, revision).finally(() => this.loading.delete(key));
+        this.loading.set(key, pending);
+      }
+      snapshot = await pending;
     }
-    return pending;
+    if (!snapshot) return null;
+    return suspended ? { ...snapshot, suspended: true } : snapshot;
   }
   private async reload(workspaceId: string, revision: number) {
     this.stats.reloads++;
@@ -192,7 +210,11 @@ export class McpDirectoryStore implements GatewayStore {
       this.options.directory.includes(app.registration.appId) ||
       pinned.has(app.appId) ||
       pinned.has(app.registration.appId);
-    return { workspace: snapshot.workspace, apps: callable.filter(keep) };
+    return {
+      workspace: snapshot.workspace,
+      apps: callable.filter(keep),
+      ...(snapshot.suspended ? { suspended: true } : {}),
+    };
   }
   public createWorkspace(id: string): Promise<Workspace> {
     return this.inner.createWorkspace(id);

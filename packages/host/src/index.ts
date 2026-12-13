@@ -1,7 +1,7 @@
 import { createHash, randomUUID, timingSafeEqual } from "node:crypto";
 import { mkdir } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
-import Fastify, { type FastifyInstance } from "fastify";
+import Fastify, { type FastifyInstance, type FastifyRequest } from "fastify";
 import {
   assertDurablePlugins,
   assertRequestOnlyPlugins,
@@ -37,6 +37,21 @@ export {
   type HostPresentation,
   type HostedGenUiResource,
 } from "./presentation.js";
+export {
+  LOG_LABELS,
+  errorDetail,
+  redactLogText,
+  severityFor,
+  silentLogger,
+  structuredLogger,
+  traceId,
+  type LogComponent,
+  type LogFields,
+  type LogSeverity,
+  type StructuredLogger,
+  type StructuredLoggerOptions,
+} from "./log.js";
+import { errorDetail, severityFor, structuredLogger, type StructuredLogger } from "./log.js";
 export const GENUI_RESOURCE_READ_SCOPE = "@embody/genui:resource:read";
 import { WorkflowWorker } from "./workflows.js";
 import {
@@ -128,6 +143,11 @@ export interface HostOptions {
     readonly recover: (orgId: string) => Promise<unknown>;
   };
   readonly presentation?: HostPresentation;
+  /**
+   * Structured request and error logs (one JSON line each, Cloud Logging shape) correlated by the
+   * gateway's `x-request-id`. Absent: no request logs.
+   */
+  readonly log?: StructuredLogger;
   /**
    * Hosted only: the platform-only conversion endpoint. The verifier accepts the deployment
    * controller's token, never a gateway principal token.
@@ -303,6 +323,47 @@ export function createHost(options: HostOptions): EmbodyHost {
     reply.header("content-security-policy", "default-src 'none'; frame-ancestors 'none'");
     return payload;
   });
+  // What the request log line says about a request beyond its route and status.
+  interface Logged {
+    orgId?: string;
+    target?: string;
+    error?: unknown;
+    /** A hijacked SSE reply: its HTTP status is 200 whatever its terminal event said. */
+    streamed?: boolean;
+  }
+  const logged = new WeakMap<object, Logged>();
+  const note = (request: object, value: Logged) =>
+    logged.set(request, { ...logged.get(request), ...value });
+  const logRequest = (request: FastifyRequest, status: number, requestId: string) => {
+    if (!options.log || request.routeOptions.url === "/health") return;
+    const context = logged.get(request) ?? {};
+    const failed = context.error !== undefined;
+    const code = failed
+      ? toErrorEnvelope(context.error, requestId, "production").body.error.code
+      : undefined;
+    options.log.write(severityFor(status), {
+      event: "http.request",
+      requestId,
+      appId: options.appId,
+      method: request.method,
+      ...(request.routeOptions.url ? { route: request.routeOptions.url } : {}),
+      status,
+      durationMs: Date.now() - (requestStarted.get(request) ?? Date.now()),
+      ...(context.orgId ? { orgId: context.orgId } : {}),
+      ...(context.target ? { target: context.target } : {}),
+      ...(code ? { errorCode: code } : {}),
+      // Only server faults carry the error's class and message (redacted by the logger).
+      ...(failed && status >= 500 ? errorDetail(context.error) : {}),
+    });
+  };
+  app.addHook("onResponse", async (request, reply) => {
+    const context = logged.get(request);
+    const status =
+      context?.streamed && context.error !== undefined
+        ? toErrorEnvelope(context.error, "-", "production").status
+        : reply.statusCode;
+    logRequest(request, status, String(reply.getHeader("x-request-id")));
+  });
   app.addHook("onRequest", async (request, reply) => {
     requestStarted.set(request, Date.now());
     const requestId =
@@ -313,6 +374,7 @@ export function createHost(options: HostOptions): EmbodyHost {
   });
   app.setErrorHandler((error, request, reply) => {
     const requestId = String(reply.getHeader("x-request-id") ?? request.id);
+    note(request, { error });
     const response = toErrorEnvelope(error, requestId, environment);
     void reply.status(response.status).send(response.body);
   });
@@ -414,6 +476,7 @@ export function createHost(options: HostOptions): EmbodyHost {
       active--;
       throw error;
     }
+    note(request, { orgId: principal.orgId, target: parsed.data.target });
     const controller = new AbortController();
     const abort = () => controller.abort();
     const close = () => {
@@ -519,11 +582,13 @@ export function createHost(options: HostOptions): EmbodyHost {
       active--;
       throw error;
     }
+    note(request, { orgId: principal.orgId, target: parsed.data.target });
     const controller = new AbortController();
     const abort = () => controller.abort();
     request.raw.once("aborted", abort);
     if (request.raw.aborted || reply.raw.destroyed || (requestOnly && remaining(request) === 0))
       abort();
+    note(request, { streamed: true });
     reply.hijack();
     reply.raw.writeHead(200, {
       "content-type": "text/event-stream; charset=utf-8",
@@ -608,6 +673,7 @@ export function createHost(options: HostOptions): EmbodyHost {
       const result = await (cancelled ? Promise.race([execution, cancelled]) : execution);
       write("result", result);
     } catch (error) {
+      note(request, { error });
       const response = toErrorEnvelope(error, String(reply.getHeader("x-request-id")), environment);
       write("error", response.body);
     } finally {
@@ -701,6 +767,13 @@ const appEnvironmentSchema = z.object({
   EMBODY_EVENT_SECRET: z.string().min(16).optional(),
   EMBODY_EVENT_DESTINATIONS: z.string().min(2).optional(),
   TRUST_INSECURE_HTTP: z.enum(["true", "false"]).default("false"),
+  /** Structured request logs on stdout: on by default for hosted apps, `json` to opt in. */
+  EMBODY_LOG: z.enum(["json", "off"]).optional(),
+  /** GCP project for `logging.googleapis.com/trace` (set by the platform on candidates). */
+  EMBODY_LOG_PROJECT: z
+    .string()
+    .regex(/^[a-z][a-z0-9-]{4,61}[a-z0-9]$/)
+    .optional(),
 });
 
 export type AppEnvironment = z.output<typeof appEnvironmentSchema>;
@@ -1035,6 +1108,14 @@ export async function createAppHost(
         }
       : {}),
     requestTimeoutMs: hosted ? 60_000 : 30_000,
+    ...((hosted && environment.EMBODY_LOG !== "off") || environment.EMBODY_LOG === "json"
+      ? {
+          log: structuredLogger({
+            component: "app",
+            ...(environment.EMBODY_LOG_PROJECT ? { project: environment.EMBODY_LOG_PROJECT } : {}),
+          }),
+        }
+      : {}),
     ...(definition.genui === undefined ? {} : { presentation }),
     ...(environment.EMBODY_EVENT_SECRET
       ? { eventDelivery: { storage, secret: environment.EMBODY_EVENT_SECRET } }

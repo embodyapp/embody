@@ -49,13 +49,16 @@ INSERT INTO embody_platform_credentials VALUES ('${ws}', 'cred0001', '${"a".repe
 RESET search_path;`;
 
 const NEW_TABLES = [
+  "embody_platform_app_deletions",
   "embody_platform_artifacts",
   "embody_platform_audit",
   "embody_platform_deployments",
   "embody_platform_members",
   "embody_platform_quotas",
   "embody_platform_releases",
+  "embody_platform_secrets",
   "embody_platform_sources",
+  "embody_platform_stops",
 ];
 const OLD_TABLES = [
   "embody_platform_apps",

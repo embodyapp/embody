@@ -133,6 +133,44 @@ describe("catalog cache", () => {
     expect(await cached.snapshot("ws_missing0001")).toBeNull();
   });
 
+  it("propagates workspace emergency stops through CachedGatewayStore and McpDirectoryStore immediately", async () => {
+    const { store, issue } = await workspace(8);
+    await store.putApp(app(100, "admin"), null);
+    const all = (await store.snapshot(ws))!.apps.map((a) => a.appId);
+    const { credential: base } = await issue();
+    const owner = await store.putCredential(
+      {
+        ...base,
+        grants: all.map((appId) => ({ workspaceId: ws, appId, role: "app-caller" as const })),
+      },
+      base.revision,
+    );
+    const { source } = memorySource(store);
+    let stopped = false;
+    const cached = new CachedGatewayStore(store, {
+      ...source,
+      suspended: () => Promise.resolve(stopped),
+    });
+    const directory = new McpDirectoryStore(cached, { limit: 5, directory: ["admin"] });
+    const read = () =>
+      requestScope.run({ path: `/w/${ws}/mcp` }, async () => {
+        await directory.credential(ws, owner.hash);
+        return directory.snapshot(ws);
+      });
+    expect((await read())?.suspended).toBeUndefined();
+    expect(cached.stats).toMatchObject({ probes: 1, reloads: 1 });
+    // Stopping never bumps workspace revision: the next snapshot must see suspended without reloading.
+    stopped = true;
+    const whileStopped = await read();
+    expect(whileStopped?.suspended).toBe(true);
+    expect(whileStopped?.apps.map((a) => a.registration!.appId)).toEqual(["admin"]);
+    expect(cached.stats).toMatchObject({ probes: 2, reloads: 1 });
+    // Lifting the stop clears suspended on the cached snapshot right away.
+    stopped = false;
+    expect((await read())?.suspended).toBeUndefined();
+    expect(cached.stats).toMatchObject({ probes: 3, reloads: 1 });
+  });
+
   // The wrappers must pass every GatewayStore method the gateway calls through to the inner store,
   // including durable dispatch admission (`admit`/`complete`) and credential listing.
   const recordingStore = () => {

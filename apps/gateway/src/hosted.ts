@@ -4,6 +4,7 @@ import {
   openPlatformExtras,
   openPlatformStore,
   postgresCatalogSource,
+  structuredLogger,
 } from "@embody/gateway";
 import { readConfig } from "./config.js";
 import { googleIdentityTokens } from "./identity.js";
@@ -48,6 +49,16 @@ const runtime = await startWorkspaceGateway({
   remoteApps: localApps ? "any" : "https",
   ...(image ? { image } : {}),
   ...(config.oauth ? { oauth: config.oauth } : {}),
+  ...(process.env["EMBODY_LOG"] === "off"
+    ? {}
+    : {
+        log: structuredLogger({
+          component: "gateway",
+          ...(process.env["EMBODY_GCP_PROJECT"]
+            ? { project: process.env["EMBODY_GCP_PROJECT"] }
+            : {}),
+        }),
+      }),
   identityToken: googleIdentityTokens({ metadata: true }),
 });
 console.log(config.oauth ? `OAuth sign-in: on (${config.oauth.issuer})` : "OAuth sign-in: off");

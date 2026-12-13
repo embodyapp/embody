@@ -31,6 +31,7 @@ import {
 } from "./source-admission.js";
 import { registerDeploymentRoutes, type DeploymentRouteOptions } from "./deployment-routes.js";
 import type { DeploymentStore } from "./deployment.js";
+import type { ManagementStore } from "./management.js";
 
 interface RequestContext {
   credential?: WorkspaceCredential;
@@ -38,6 +39,8 @@ interface RequestContext {
   principal: Principal;
   apps: readonly RegisteredApp[];
   catalog: readonly CatalogApp[];
+  /** M15 operator emergency stop: nothing is dispatched, management mutations are refused. */
+  suspended: boolean;
 }
 export interface WorkspaceGatewayOptions extends Omit<
   GatewayOptions,
@@ -64,6 +67,7 @@ function visibleApps(
   catalog: readonly CatalogApp[],
   grants: readonly ScopedGrant[],
   workspaceId: string,
+  suspended = false,
 ): RegisteredApp[] {
   return catalog
     .filter(
@@ -82,8 +86,10 @@ function visibleApps(
       activeRelease: app.activeRelease,
       state: app.state,
       generation: String(app.generation),
+      // Disabled apps and an emergency stop refuse dispatch on the very next request: the
+      // catalog is read per request, never cached (M15 revocation bound).
       status:
-        app.state === "idle" || app.state === "ready"
+        !suspended && (app.state === "idle" || app.state === "ready")
           ? ("healthy" as const)
           : ("unhealthy" as const),
     }));
@@ -131,9 +137,9 @@ export function createWorkspaceGateway(options: WorkspaceGatewayOptions) {
   };
   /** Source and deployment routes need a workspace key; OAuth principals never reach them. */
   const credentialed = () => {
-    const { credential, principal, catalog } = current();
+    const { credential, principal, catalog, suspended } = current();
     if (!credential) throw new UnauthenticatedError();
-    return { credential, principal, catalog };
+    return { credential, principal, catalog, suspended };
   };
   const gateway = createGateway({
     ...options,
@@ -217,11 +223,12 @@ export function createWorkspaceGateway(options: WorkspaceGatewayOptions) {
         const { member, claims } = await verifier.authenticate(token, workspaceId);
         const snapshot = await options.store.snapshot(workspaceId);
         if (!snapshot) throw new UnauthenticatedError();
+        const suspended = snapshot.suspended === true;
         // OAuth never carries deployer or operator authority.
         const grants = member.grants.filter(
           (grant) => grant.workspaceId === workspaceId && grant.role === "app-caller",
         );
-        const apps = visibleApps(snapshot.apps, grants, workspaceId);
+        const apps = visibleApps(snapshot.apps, grants, workspaceId, suspended);
         const scopeClaim = claims["scope"];
         const granted = typeof scopeClaim === "string" ? scopeClaim.split(" ") : [];
         const readOnly = granted.includes("apps:read") && !granted.includes("apps:call");
@@ -234,7 +241,7 @@ export function createWorkspaceGateway(options: WorkspaceGatewayOptions) {
           scopes: oauthPrincipalScopes(apps, readOnly),
           ...(label ? { metadata: { client: label } } : {}),
         };
-        return { member, principal, apps, catalog: snapshot.apps };
+        return { member, principal, apps, catalog: snapshot.apps, suspended };
       }
       const credential = await options.store.credential(workspaceId, credentialHash(token));
       const now = clock.now().getTime();
@@ -248,13 +255,14 @@ export function createWorkspaceGateway(options: WorkspaceGatewayOptions) {
         throw new UnauthenticatedError();
       const snapshot = await options.store.snapshot(workspaceId);
       if (!snapshot) throw new UnauthenticatedError();
-      const apps = visibleApps(snapshot.apps, credential.grants, workspaceId);
+      const suspended = snapshot.suspended === true;
+      const apps = visibleApps(snapshot.apps, credential.grants, workspaceId, suspended);
       // Apps receive the verified credential id so control-plane actions can check its grants.
       const principal: Principal = {
         ...credential.principal,
         metadata: { ...credential.principal.metadata, credentialId: credential.id },
       };
-      return { credential, principal, apps, catalog: snapshot.apps };
+      return { credential, principal, apps, catalog: snapshot.apps, suspended };
     };
     void authenticate().then(
       (value) => context.run(value, done),
@@ -299,7 +307,9 @@ export function createWorkspaceGateway(options: WorkspaceGatewayOptions) {
     const store =
       options.deployments.store ??
       ("submitDeployment" in options.store
-        ? (options.store as unknown as DeploymentStore & Pick<SourceStore, "source">)
+        ? (options.store as unknown as DeploymentStore &
+            ManagementStore &
+            Pick<SourceStore, "source">)
         : undefined);
     if (!store) throw new TypeError("Deployment routes require a DeploymentStore");
     registerDeploymentRoutes(gateway, {
@@ -307,6 +317,9 @@ export function createWorkspaceGateway(options: WorkspaceGatewayOptions) {
       admission: options.store,
       store,
       queue: options.deployments.queue,
+      ...(options.deployments.secrets ? { secrets: options.deployments.secrets } : {}),
+      ...(options.deployments.buildLogs ? { buildLogs: options.deployments.buildLogs } : {}),
+      ...(options.deployments.logs ? { logs: options.deployments.logs } : {}),
       clock,
       ...(options.deployments.storageTimeoutMs === undefined
         ? {}

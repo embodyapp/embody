@@ -178,6 +178,24 @@ export async function runM14Suite(env, provider, deps) {
     const caller = await issue("app-caller", [`${names.cards}:*`, `${names.flow}:*`, "app:*"]);
     const stale = await issue("deployer");
     await store.putCredential({ ...stale.record, revoked: true }, stale.record.revision);
+    // Logs card: an operator (audit) and a foreign workspace's operator (isolation).
+    const operator = await issue("operator");
+    const foreignWorkspace = `ws_m14f${runId}${randomBytes(4).toString("hex")}`;
+    await store.createWorkspace(foreignWorkspace);
+    const foreignIssued = deps.gateway.newCredential({
+      workspaceId: foreignWorkspace,
+      principal: {
+        orgId: foreignWorkspace,
+        actorId: "m14-foreign",
+        actorType: "human",
+        roles: [],
+        scopes: [],
+      },
+      grants: [{ workspaceId: foreignWorkspace, appId: appIds.cards, role: "operator" }],
+      expiresAt: new Date(Date.now() + 6 * 3600_000).toISOString(),
+    });
+    await store.putCredential(foreignIssued.credential, null);
+    const foreign = { token: foreignIssued.token };
     cases.setUp = { pass: true, gateway: "public Cloud Run gateway with M10 source routes" };
 
     // --- The user's machine: packed CLI, protected profiles, scaffolded projects.
@@ -195,6 +213,8 @@ export async function runM14Suite(env, provider, deps) {
       caller: { baseUrl: gateway.url, workspace: workspaceId, token: caller.token },
       edge: { baseUrl: `${edge.url}/w/${workspaceId}`, token: caller.token },
       stale: { baseUrl: `${gateway.url}/w/${workspaceId}/`, token: stale.token },
+      operator: { baseUrl: `${gateway.url}/w/${workspaceId}`, token: operator.token },
+      foreign: { baseUrl: `${gateway.url}/w/${workspaceId}`, token: foreign.token },
     });
     const projects = await deps.consumer.createProjects({
       dir: join(scratch, "projects"),
@@ -230,7 +250,18 @@ export async function runM14Suite(env, provider, deps) {
       root: gateway.url,
       scratch,
       projects,
-      profiles: { deployer: "deployer", caller: "caller", edge: "edge", stale: "stale" },
+      profiles: {
+        deployer: "deployer",
+        caller: "caller",
+        edge: "edge",
+        stale: "stale",
+        operator: "operator",
+        foreign: "foreign",
+      },
+      foreignWorkspace,
+      // Live: the gateway reads Cloud Logging; lines arrive within about a minute.
+      runtimeLogs: true,
+      logWaitMs: M14_LIMITS.logIngestionMs,
       pause: async () => undefined,
       resume: async () => undefined,
       coldTimeoutSeconds: M14_LIMITS.coldTimeoutSeconds,
@@ -238,7 +269,7 @@ export async function runM14Suite(env, provider, deps) {
       conversions: true,
       tasks: () => provider.wakeTasks(context, flowNames),
       mcpClient: deps.consumer.mcpClientFactory(deps.require),
-      secrets: [deployer.token, caller.token, stale.token, canary],
+      secrets: [deployer.token, caller.token, stale.token, operator.token, foreign.token, canary],
       scan: async () => {
         // Logs reach Cloud Logging with a delay: wait, then read the run's entries.
         await provider.wait(M14_LIMITS.logIngestionMs);

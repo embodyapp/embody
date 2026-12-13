@@ -23,6 +23,7 @@ import {
   type GatewayTokenOptions,
   type ReleaseSource,
   type ReleaseStore,
+  type StructuredLogger,
   type WorkspaceMemberStore,
   type WorkspaceOAuthOptions,
 } from "@embody/gateway";
@@ -118,6 +119,8 @@ export interface WorkspaceGatewayOptions {
    * profile passes the raw Postgres store, since the catalog cache wraps it.
    */
   members?: WorkspaceMemberStore;
+  /** Structured request, error and audit lines for Cloud Logging. Absent: none. */
+  log?: StructuredLogger;
 }
 
 /**
@@ -343,6 +346,7 @@ export async function startWorkspaceGateway(options: WorkspaceGatewayOptions) {
       fetch: appFetch,
       // GenUI views and resources need MCP sessions (stateful: one instance, session affinity).
       mcp: { sessionMode: "stateful" },
+      ...(options.log ? { log: options.log } : {}),
       ...(options.oauth ? { oauth: options.oauth } : {}),
       ...(members ? { members } : {}),
     });

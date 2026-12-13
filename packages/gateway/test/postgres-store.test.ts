@@ -728,8 +728,8 @@ describe.skipIf(!url)("platform PostgreSQL (mandatory in test:mvp)", () => {
           "SELECT tableowner=current_user AS owned FROM pg_tables WHERE schemaname='public' AND tablename LIKE 'embody_platform_%'",
         )
       ).rows;
-      // P15-07 adds embody_platform_members.
-      expect(tables).toHaveLength(10);
+      // P15-07 added embody_platform_members (10) and M15 adds secrets, stops and app deletions (13).
+      expect(tables).toHaveLength(13);
       expect(tables.every((row) => !row.owned)).toBe(true);
       await expect(store.migrate()).rejects.toThrow("maintenance authority");
       await expect(
@@ -775,7 +775,7 @@ describe.skipIf(!url)("platform PostgreSQL (mandatory in test:mvp)", () => {
       const scoped = scopedStore(schema);
       await scoped.migrate();
       await scoped.migrate();
-      expect(await tablesIn(schema)).toBe(10);
+      expect(await tablesIn(schema)).toBe(13);
       const workspace = `ws_${randomUUID().replaceAll("-", "")}`;
       await scoped.createWorkspace(workspace);
       const issued = newCredential(credentialInput(workspace));

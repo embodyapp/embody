@@ -42,6 +42,9 @@ export const PLATFORM_TABLES = [
   "embody_platform_deployments",
   "embody_platform_releases",
   "embody_platform_members",
+  "embody_platform_secrets",
+  "embody_platform_app_deletions",
+  "embody_platform_stops",
 ] as const;
 export const missingPlatformTables = (present: readonly string[]): string[] =>
   [...PLATFORM_TABLES, RELEASES_TABLE].filter((name) => !present.includes(name));

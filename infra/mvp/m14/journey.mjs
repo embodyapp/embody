@@ -34,6 +34,9 @@ export const M14_CASES = Object.freeze([
   "M14.b.stale-key",
   "M14.b.cold-timeout",
   "M14.c.workspace-prefixes",
+  "LOGS.trace-request",
+  "LOGS.audit",
+  "LOGS.isolation",
   "M14.c.no-secrets",
 ]);
 
@@ -368,6 +371,120 @@ export async function runM14Journey(t) {
       expect(crud.code === 0, "CRUD through the reverse-proxy prefix failed");
     }
     return { forms: forms.map((form) => form.label).concat("--workspace flag") };
+  });
+
+  // Logs card: the request ID printed with an error finds the audit record and (where the
+  // topology reads a provider, `t.runtimeLogs`) the gateway's and the app's lines in Cloud Logging.
+  let tracedRequest;
+  await record("LOGS.trace-request", async () => {
+    const missing = "00000000-0000-4000-8000-000000000000";
+    const failed = await cli([cards, "card", "get", missing], { profile: t.profiles.caller });
+    expect(failed.code !== 0, "a missing record did not fail");
+    tracedRequest = /\(request ([A-Za-z0-9_.:-]+)\)/.exec(failed.err)?.[1];
+    expect(tracedRequest, `no request ID in the error: ${failed.err.slice(0, 200)}`);
+    const deadline = Date.now() + (t.logWaitMs ?? 0);
+    let page;
+    for (;;) {
+      const traced = await cli(
+        ["logs", cards, "--request", tracedRequest, "--limit", "200", "--output", "json"],
+        { profile: t.profiles.deployer },
+      );
+      expect(traced.code === 0, `logs --request exited ${traced.code}: ${traced.err}`);
+      page = JSON.parse(traced.out);
+      const sources = new Set(page.entries.map((e) => e.source ?? e.kind));
+      const complete =
+        sources.has("request") &&
+        (!t.runtimeLogs || (sources.has("gateway") && sources.has("app")));
+      if (complete || Date.now() > deadline) break;
+      await new Promise((resolve) => setTimeout(resolve, 10_000));
+    }
+    const audit = page.entries.filter((e) => e.kind === "request");
+    expect(
+      audit.length === 1 && audit[0].id === tracedRequest && audit[0].outcome === "failure",
+      `audit entry: ${JSON.stringify(audit)}`,
+    );
+    const gateway = page.entries.filter((e) => e.source === "gateway");
+    const app = page.entries.filter((e) => e.source === "app");
+    if (t.runtimeLogs) {
+      expect(page.runtime === "included", `runtime logs ${page.runtime}`);
+      expect(gateway.length > 0, "no gateway line for the request");
+      expect(
+        app.some((e) => e.requestId === tracedRequest && e.status >= 400 && e.errorCode),
+        `no app error line: ${JSON.stringify(app).slice(0, 300)}`,
+      );
+      expect(
+        decodeURIComponent(page.consoleUrl ?? "").includes(tracedRequest),
+        "no console link for the request",
+      );
+    }
+    return {
+      requestId: tracedRequest,
+      runtime: page.runtime,
+      gatewayLines: gateway.length,
+      appLines: app.length,
+      appError: app.find((e) => e.errorCode)?.errorCode,
+      consoleLink: Boolean(page.consoleUrl),
+    };
+  });
+
+  await record("LOGS.audit", async () => {
+    expect(tracedRequest, "no traced request");
+    const audit = await cli(["audit", cards, "--request", tracedRequest, "--output", "json"], {
+      profile: t.profiles.operator,
+    });
+    expect(audit.code === 0, `audit exited ${audit.code}: ${audit.err}`);
+    const [entry] = JSON.parse(audit.out).entries;
+    expect(
+      entry?.requestId === tracedRequest &&
+        entry.actorId === "m14-user" &&
+        entry.outcome === "failure",
+      `audit record: ${JSON.stringify(entry)}`,
+    );
+    // Denied: the deployer may not disable; the refusal is itself audited.
+    const disable = await cli(["apps", "disable", cards], { profile: t.profiles.deployer });
+    expect(disable.code === 4, `deployer disable exited ${disable.code}`);
+    const denied = await cli(["audit", cards, "--outcome", "denied", "--output", "json"], {
+      profile: t.profiles.operator,
+    });
+    const deniedEntries = JSON.parse(denied.out).entries;
+    expect(
+      deniedEntries.some((e) => e.target === "app:disable" && e.actorId === "m14-user"),
+      "denied disable not audited",
+    );
+    const all = await cli(["audit", cards, "--limit", "200", "--output", "json"], {
+      profile: t.profiles.operator,
+    });
+    const outcomes = new Set(JSON.parse(all.out).entries.map((e) => e.outcome));
+    expect(outcomes.has("success") && outcomes.has("failure"), `outcomes ${[...outcomes]}`);
+    return { outcomes: [...outcomes].sort(), denied: deniedEntries.length };
+  });
+
+  await record("LOGS.isolation", async () => {
+    const deployerAudit = await cli(["audit", cards], { profile: t.profiles.deployer });
+    const callerLogs = await cli(["logs", cards], { profile: t.profiles.caller });
+    const callerAudit = await cli(["audit", cards], { profile: t.profiles.caller });
+    expect(
+      [deployerAudit.code, callerLogs.code, callerAudit.code].every((code) => code === 4),
+      `exits ${[deployerAudit.code, callerLogs.code, callerAudit.code]}`,
+    );
+    // A foreign workspace's operator key against this workspace is not a credential here.
+    const foreignLogs = await cli(["logs", t.appIds.cards], { profile: t.profiles.foreign });
+    const foreignAudit = await cli(["audit", t.appIds.cards], { profile: t.profiles.foreign });
+    expect(
+      foreignLogs.code === 3 && foreignAudit.code === 3,
+      `foreign exits ${foreignLogs.code}/${foreignAudit.code}`,
+    );
+    // Nothing of another workspace in this app's logs.
+    const page = JSON.parse(
+      (
+        await cli(["logs", cards, "--limit", "200", "--output", "json"], {
+          profile: t.profiles.deployer,
+        })
+      ).out,
+    );
+    expect(page.workspaceId === t.workspace, "wrong workspace page");
+    expect(!JSON.stringify(page).includes(t.foreignWorkspace), "foreign workspace in logs");
+    return { refused: 5 };
   });
 
   if (t.conversions) {
