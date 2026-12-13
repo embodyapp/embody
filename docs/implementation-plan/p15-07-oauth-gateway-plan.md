@@ -308,7 +308,7 @@ The live demo gateway is `apps/gateway/src/runtime.ts` in embody-apps, which cal
    GRANT SELECT,INSERT,UPDATE,DELETE ON TABLE public.embody_platform_members TO <runtime role>;
    ```
    The old gateway keeps working against the migrated DB (it never reads the table).
-6. **Deploy env:** set the variables in (3) on the Cloud Run service (`embody-cloud`, `europe-north1`). Stage then activate with the usual ~5 minute IAM wait.
+6. **Deploy env:** set the variables in (3) on the Cloud Run service (`<project>`, `<region>`). Stage then activate with the usual ~5 minute IAM wait.
 7. **First member:** with the platform DB URL, `GATEWAY_OAUTH_ISSUER=<issuer> node scripts/workspace-members.mjs add --workspace <ws> --email <owner email> --app <app id> [--app …]` (or the same calls from its `provision.ts`/admin). Then add `<GATEWAY_PUBLIC_URL>/w/<ws>/mcp` as a custom connector in claude.ai, sign in with that email, and confirm `tools/list`.
 
 ---

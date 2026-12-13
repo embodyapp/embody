@@ -81,7 +81,7 @@ describe("M13.a first deploy registers the app; updates switch route and manifes
       "embody.dev/deployment": deployed.deploymentId,
     });
     expect(candidate.spec.serviceAccount).toBe(
-      `${h.names.runtimeAccount}@embody-cloud.iam.gserviceaccount.com`,
+      `${h.names.runtimeAccount}@example-project.iam.gserviceaccount.com`,
     );
     expect(candidate.spec.maxInstances).toBe(HOSTED_PROFILE.maxInstancesPerApp);
     expect(candidate.invokers).toEqual([
@@ -597,10 +597,10 @@ describe("M13.e workflow versions and subscriptions switch with the active gener
     expect(candidate.spec.env).toContainEqual({ name: "EMBODY_DRAIN_AUDIENCE", value: stable });
     expect(candidate.spec.customAudiences).toEqual([stable]);
     expect([...h.identities.wakeRouteInvokers]).toEqual([
-      `${h.names.invokerAccount}@embody-cloud.iam.gserviceaccount.com`,
+      `${h.names.invokerAccount}@example-project.iam.gserviceaccount.com`,
     ]);
     expect(candidate.invokers).toContain(
-      `serviceAccount:${h.names.invokerAccount}@embody-cloud.iam.gserviceaccount.com`,
+      `serviceAccount:${h.names.invokerAccount}@example-project.iam.gserviceaccount.com`,
     );
   });
 
@@ -741,7 +741,7 @@ describe("M13 review B1: durable wakes follow the active release through the sta
     expect(h.candidates.services.has(a.candidate!.service)).toBe(false);
 
     const { publicKey, privateKey } = await generateKeyPair("RS256");
-    const invoker = `${h.names.invokerAccount}@embody-cloud.iam.gserviceaccount.com`;
+    const invoker = `${h.names.invokerAccount}@example-project.iam.gserviceaccount.com`;
     const sign = (audience: string, email = invoker) =>
       new SignJWT({ email, email_verified: true })
         .setProtectedHeader({ alg: "RS256" })
@@ -808,7 +808,7 @@ describe("M13 review B1: durable wakes follow the active release through the sta
     expect([retried.statusCode, retried.headers["retry-after"]]).toEqual([503, "7"]);
     // Another identity, another app's audience, or no token: refused before the body is read.
     for (const authorization of [
-      `Bearer ${await sign(stable, "someone@embody-cloud.iam.gserviceaccount.com")}`,
+      `Bearer ${await sign(stable, "someone@example-project.iam.gserviceaccount.com")}`,
       `Bearer ${await sign(wakeUrl(platform.wakeBaseUrl!, h.workspaceId, "app_otherapp01"))}`,
       undefined,
     ]) {
@@ -827,7 +827,7 @@ describe("M13 review B1: durable wakes follow the active release through the sta
   it("an app with no served release yet answers 503 so the queue keeps the wake", async () => {
     const h = await releaseHarness();
     const { publicKey, privateKey } = await generateKeyPair("RS256");
-    const invoker = `${h.names.invokerAccount}@embody-cloud.iam.gserviceaccount.com`;
+    const invoker = `${h.names.invokerAccount}@example-project.iam.gserviceaccount.com`;
     const stable = wakeUrl(platform.wakeBaseUrl!, h.workspaceId, APP);
     const token = await new SignJWT({ email: invoker, email_verified: true })
       .setProtectedHeader({ alg: "RS256" })
@@ -868,7 +868,7 @@ describe("M13 re-review N1: the wake route binds each app's own invoker", () => 
     const h = await releaseHarness();
     const { publicKey, privateKey } = await generateKeyPair("RS256");
     const invokerOf = (ws: string, app: string) =>
-      `${appResourceNames(platform.prefix, ws, app).invokerAccount}@embody-cloud.iam.gserviceaccount.com`;
+      `${appResourceNames(platform.prefix, ws, app).invokerAccount}@example-project.iam.gserviceaccount.com`;
     const forwarded: string[] = [];
     const worker = createDeploymentWorker({
       controller: h.controller,
@@ -1020,7 +1020,7 @@ describe("M13 live run 5: the runtime DATABASE_URL is a valid URL in its Cloud S
   it("names localhost and passes the socket directory as `host` (the hosted app validates URLs)", () => {
     const database = new PostgresAppDatabase({
       provisionerUrl: "postgresql://embody_provisioner:x@localhost/postgres",
-      runtimeHost: "/cloudsql/embody-cloud:us-central1:embody-test-m13-sql-abc123",
+      runtimeHost: "/cloudsql/example-project:us-central1:embody-test-m13-sql-abc123",
       migrations: [],
       runtimeFunctions: [],
     });
@@ -1030,7 +1030,7 @@ describe("M13 live run 5: the runtime DATABASE_URL is a valid URL in its Cloud S
     const parsed = new URL(url);
     expect(parsed.hostname).toBe("localhost");
     expect(parsed.searchParams.get("host")).toBe(
-      "/cloudsql/embody-cloud:us-central1:embody-test-m13-sql-abc123",
+      "/cloudsql/example-project:us-central1:embody-test-m13-sql-abc123",
     );
     expect(parsed.pathname).toBe(`/${appResourceNames("emb", WS, APP).database}`);
   });

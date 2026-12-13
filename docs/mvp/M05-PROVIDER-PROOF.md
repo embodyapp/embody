@@ -15,7 +15,7 @@ M05 cannot be marked DONE merely because these scripts or a role matrix exist.
 - Selected region, fixture resource prefix beginning `embody-test-`, cleanup owner/deadline.
 - Gateway/platform/app/migration/build/deployer identities matching [the role matrix](./IDENTITY.md).
 
-Owner has now authorized `embody-cloud`, operator gcloud access, aim $0 and one-off
+Owner has now authorized `<project>`, operator gcloud access, aim $0 and one-off
 maximum $10 USD. [Terraform/GCS foundation spike](./evidence/M05-foundation.md) is applied.
 Technical provider gates and independent review passed. All optional resources and private
 fixture state are removed; final provider inventory and a fresh locked Terraform no-change

@@ -1,7 +1,7 @@
 {
   "capturedAt": "2026-10-13T13:15:45.484Z",
   "terraformVersion": "1.16.5",
-  "project": "embody-cloud",
+  "project": "<project>",
   "region": "us-central1",
   "resourcePrefix": "embody-test-m05",
   "enablePostgres": false,
@@ -9,7 +9,7 @@
   "finalDetailedExitCode": 0,
   "meaning": "Fresh refreshed plan: no changes; lock enabled; same retained private remote backend. Optional resources removed, shared empty foundation retained.",
   "backend": {
-    "bucket": "embody-cloud-tfstate-930896908754",
+    "bucket": "<project>-tfstate-<project-number>",
     "uniformBucketLevelAccess": true,
     "publicAccessPrevention": "enforced",
     "versioned": true,

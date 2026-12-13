@@ -48,7 +48,7 @@
         "pass": true
       },
       "M09.e.queue-probe": {
-        "subject": "embody-test-m09-r-49660c6779ed@embody-cloud.iam.gserviceaccount.com",
+        "subject": "embody-test-m09-r-49660c6779ed@<project>.iam.gserviceaccount.com",
         "cases": [
           {
             "case": "own-now",
@@ -224,7 +224,7 @@
       "M09.b.builder": {
         "bindings": [
           {
-            "resource": "projects/embody-cloud/locations/us-central1/repositories/embody-test-m09-images",
+            "resource": "projects/<project>/locations/<region>/repositories/embody-test-m09-images",
             "role": "roles/artifactregistry.writer"
           }
         ],
