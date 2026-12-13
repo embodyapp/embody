@@ -2905,7 +2905,14 @@ export class PostgresGatewayStore
                 AND ($4::timestamptz IS NULL OR admitted_at < $4::timestamptz + interval '1 millisecond')
                 AND ($5::text IS NULL OR request_id = $5)
               ORDER BY admitted_at DESC, request_id DESC LIMIT $6`,
-              [query.workspaceId, aliases, query.since, before, query.requestId ?? null, limit + 50],
+              [
+                query.workspaceId,
+                aliases,
+                query.since,
+                before,
+                query.requestId ?? null,
+                limit + 50,
+              ],
             )
           ).rows
             .map((row) => requestEntry(row.document, row.admitted))

@@ -290,6 +290,9 @@ export class ConflictError extends EmbodyError {
     constructor(message?: string);
 }
 
+// @public
+export type ConversionRecord = Readonly<Record<string, unknown>>;
+
 // @public (undocumented)
 export const DEAD_LETTER_LIMIT = 100;
 
@@ -313,9 +316,6 @@ export interface DeadLetterRow {
     // (undocumented)
     readonly status: string;
 }
-
-// @public
-export type ConversionRecord = Readonly<Record<string, unknown>>;
 
 // @public
 export function definePlugin<const TId extends string, const TEntities extends Readonly<Record<string, EntityDefinition>>, const TExtension extends PluginExtension>(plugin: TypedPluginBase<TId, TEntities>, extend: (helpers: PluginDefinitionHelpers<TEntities>) => TExtension): EmbodyPlugin & TypedPluginBase<TId, TEntities> & Omit<TExtension, "hooks">;
