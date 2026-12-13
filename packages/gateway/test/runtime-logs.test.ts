@@ -101,10 +101,11 @@ describe("cloudLoggingProvider burst paging", () => {
     const pageSizes: number[] = [];
     let cursor: string | undefined;
     for (let i = 0; i < 20; i += 1) {
+      const before = decodeCursor(cursor);
       const entries = await provider.query({
         ...queryBase,
         limit: 3,
-        ...(cursor ? { before: decodeCursor(cursor) } : {}),
+        ...(before ? { before } : {}),
       });
       const page = logPage(entries, 3);
       pageSizes.push(page.entries.length);
@@ -144,11 +145,12 @@ describe("cloudLoggingProvider burst paging", () => {
     const collected: string[] = [];
     let cursor: string | undefined;
     for (let i = 0; i < 10; i += 1) {
+      const before = decodeCursor(cursor);
       const page = logPage(
         await provider.query({
           ...queryBase,
           limit: 3,
-          ...(cursor ? { before: decodeCursor(cursor) } : {}),
+          ...(before ? { before } : {}),
         }),
         3,
       );
