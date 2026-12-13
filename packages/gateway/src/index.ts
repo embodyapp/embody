@@ -1459,3 +1459,89 @@ export async function assertPublicDns(url: URL): Promise<void> {
       throw new ForbiddenError("Resolved endpoint address is not allowed");
 }
 export { SNAPSHOT_RETENTION_DAYS, snapshotIdFor } from "./release-stages.js";
+export { MAX_PAGE, decodeCursor, encodeCursor, pageLimit, pageOf, type Page } from "./paging.js";
+export { fileContentStore, sha256Digest, treeDigest, type ContentStore } from "./content-store.js";
+export {
+  MemoryReleaseStore,
+  PIPELINE_RUNNER,
+  PostgresReleaseStore,
+  RELEASES_MIGRATION,
+  RELEASES_TABLE,
+  RELEASE_SOURCES,
+  RELEASE_STATES,
+  activateRelease,
+  addRevision,
+  appendRelease,
+  markLive,
+  mirrorReleases,
+  newReleaseId,
+  retireAll,
+  rollbackBlocked,
+  updateRelease,
+  type MirroredRelease,
+  type NewRelease,
+  type Release,
+  type ReleaseArtifact,
+  type ReleaseLogReader,
+  type ReleaseLogStores,
+  type ReleaseMigrations,
+  type ReleasePatch,
+  type ReleaseRunner,
+  type ReleaseSource,
+  type ReleaseState,
+  type ReleaseStore,
+  type ReleaseWrite,
+} from "./release-log.js";
+export { pipelineRelease, pipelineReleaseLog } from "./pipeline-release-log.js";
+export {
+  APP_KEY_VERSION,
+  appKey,
+  appKeyBytes,
+  gatewayTokenOrg,
+  resignHeaders,
+  resignToken,
+  signAppToken,
+  type HeaderInit,
+  type ResignOptions,
+} from "./app-keys.js";
+export {
+  catalogPage,
+  credentialCan,
+  grantIndex,
+  isRegistered,
+  releasePage,
+  type CatalogEntry,
+  type RegisteredCatalogApp,
+  type ReleaseView,
+} from "./catalog-view.js";
+export {
+  Breakers,
+  CachedGatewayStore,
+  McpDirectoryStore,
+  WORKSPACE_MCP,
+  postgresCatalogSource,
+  requestScope,
+  type CacheStats,
+  type CatalogSource,
+} from "./catalog-cache.js";
+export { registerCatalogRoutes } from "./catalog-routes.js";
+export {
+  PLATFORM_SCHEMA,
+  PLATFORM_TABLES,
+  missingPlatformTables,
+  openPlatformExtras,
+  openPlatformStore,
+  platformConfig,
+  syncCatalog,
+  type BundledApp,
+  type BundledRegistration,
+} from "./platform-store.js";
+export {
+  callerCredential,
+  controlPlaneNow,
+  findCatalogApp,
+  requireHuman,
+  requireRegistered,
+  visibleCatalogApps,
+  type ControlPlane,
+} from "./control-plane.js";
