@@ -22,6 +22,10 @@
     ".": {
       "types": "./dist/index.d.ts",
       "import": "./dist/index.js"
+    },
+    "./app-server": {
+      "types": "./dist/app-server.d.ts",
+      "import": "./dist/app-server.js"
     }
   },
   "scripts": {
@@ -41,7 +45,9 @@
     "@embody/core": "workspace:*",
     "@embody/genui": "workspace:*",
     "@embody/storage": "workspace:*",
-    "fastify": "^5.12.7"
+    "@types/pg": "^8.23.1",
+    "fastify": "^5.12.7",
+    "pg": "^8.23.1"
   },
   "devDependencies": {
     "@types/node": "^22.20.1",

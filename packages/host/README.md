@@ -39,6 +39,25 @@ The application host exposes health and execution endpoints. Organization-wide C
 
 See the [deployment guide](https://github.com/embodyapp/embody/blob/main/docs/production/01-deployment.md).
 
+## One app per process behind a hosted gateway
+
+`@embody/host/app-server` runs one code app as its own service (for example one Cloud Run service per app) behind a workspace gateway that does not share its process:
+
+```ts
+import { loadAppServerEnv, readAppServerConfig, serveApp } from "@embody/host/app-server";
+import app from "./embody.config.js";
+
+const config = readAppServerConfig(loadAppServerEnv(), { schema: `embody_${app.appId}` });
+await serveApp(app, config); // stops on SIGTERM/SIGINT
+```
+
+- Calls are accepted only with a gateway HS256 token in `x-gateway-auth` (audience = app ID, at most 60 seconds old), signed with the app's own key. The gateway derives that key; the app receives only the result in `GATEWAY_JWT_SECRET`, never the gateway's key. `authorization` is left to the platform (for example Cloud Run IAM).
+- `GET /embody/manifest` returns the app's manifest and `sha256:` hash to a token with audience `<app>#manifest`, so a deployer registers exactly what runs.
+- The outbox runs during requests, not on a timer: before each action and again before its response ends, for the calling workspace. Apps with workflows are refused.
+- `openRuntimeStorage` connects as the app's runtime role with the schema pinned on the search path and serializable isolation, verifies TLS for non-loopback hosts (`DATABASE_CA` PEM, or the `caFile` option), refuses superuser, `BYPASSRLS`, table-owning roles and missing migrations, and retries serialization failures.
+
+Environment: `GATEWAY_JWT_ISSUER` (default `embody-gateway`), `GATEWAY_JWT_SECRET` (at least 32 bytes), `DATABASE_URL`, `DATABASE_SCHEMA`, `DATABASE_CA`, `PORT` (default 8080). `EMBODY_CONFIG_FILE` names an optional JSON file (for example a mounted secret) whose values override the environment. Lower-level pieces (`startAppServer`, `openRuntimeStorage`, `runtimeDatabaseConfig`, `queueTransactions`, `MANIFEST_PATH`, `manifestAudience`) are exported for custom entries.
+
 ## Experimental GenUI resources
 
 `AppDefinition.genui` compiles trusted application-authored views at boot. The runtime exposes the enriched `manifest` and its SHA-256 `generation`; registration publishes that same manifest. Ordinary action outputs are unchanged: view props use the validated domain output, without a projector or presentation envelope.

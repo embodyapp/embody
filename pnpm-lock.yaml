@@ -341,9 +341,15 @@ importers:
       '@embody/storage':
         specifier: workspace:*
         version: link:../storage
+      '@types/pg':
+        specifier: ^8.23.1
+        version: 8.23.1
       fastify:
         specifier: ^5.12.7
         version: 5.12.7
+      pg:
+        specifier: ^8.23.1
+        version: 8.23.1
     devDependencies:
       '@types/node':
         specifier: ^22.20.1
