@@ -16,7 +16,27 @@ Requires Node.js 22 or 24 and uses ESM.
 npx -y @embody/cli dev
 ```
 
-This loads `embody.config.ts`, starts a loopback SQLite host, and exposes the development inspector. It must not be exposed as a production service.
+In an app directory this runs `embody.config.ts` directly (no build step: Node strips the types, and relative `.js` imports resolve to the `.ts` sources), starts a loopback SQLite host with the development inspector, and restarts it when a source file changes. It must not be exposed as a production service.
+
+At a workspace root (`pnpm-workspace.yaml` or `package.json` workspaces) without its own config, `embody dev` starts a local gateway on port 3000 (`--port` to change) and every workspace app that has an `embody.config.ts`, each with its own port and SQLite file and a generated credential. It writes the gateway URL and an owner token to `.embody/dev-cli.env` (mode 0600, regenerated on every start); `source` it to use the commands below. `embody dev --gateway` does the same for a single app.
+
+App ID and version default to the app's `package.json` name (without its scope) and version; the port defaults to 8080 (`embody dev` in a workspace assigns free ports from 3001) and the database to `.embody/dev.sqlite` in the app directory. `defineApp({ plugins })` is enough; `appId`, `version`, `port` and `sqlitePath` override the defaults.
+
+## Run an app
+
+```sh
+embody start
+```
+
+Loads the app's config (TypeScript or a built `dist/embody.config.js`) and runs its host until SIGINT or SIGTERM, with the settings `createAppHost` reads from the environment (`PORT`, `DATABASE_FILE`, `DATABASE_URL`, gateway settings). The reference profile's default database is `.embody/app.sqlite` in the app directory. It replaces a hand-written `src/index.ts`.
+
+## MCP clients for local development
+
+```sh
+embody mcp-config claude-code   # or claude-desktop, codex, cursor, vscode
+```
+
+Prints the client configuration for the workspace's running `embody dev`. The client launches `embody mcp --dev <workspace>`, which reads the current local credential at start and forwards MCP traffic unchanged (tools, resources and MCP Apps views), so the printed configuration holds no credential.
 
 ## Use registered applications
 

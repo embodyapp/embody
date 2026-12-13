@@ -207,15 +207,17 @@ A first-party plugin follows rule 2: it exists because at least two apps need it
 
 ## 7. CLI and conventions (`@embody/cli`)
 
-- **One dependency.** Apps depend on `embody`, which re-exports core, host, genui and the CLI.
-- **No entry file.** `embody start` replaces `src/index.ts`. `embody dev` loads `embody.config.ts` directly, with no build step.
-- **Inferred configuration.** App ID, port and database path have defaults; `defineApp({ plugins, views })` is enough.
-- **Workspace dev.** `embody dev` at a workspace root starts the local gateway and every app in the workspace, with separate databases and generated local credentials. It replaces the apps' local gateway scripts.
-- **Client setup.** `embody mcp-config <client>` prints the configuration for a supported MCP client.
-- **Previews.** `embody preview <view>` renders a view with fixture or seed data.
-- **Build and deploy.** `embody build` produces the deployable app, including GenUI bundles and the Dockerfile.
+**Status (D3): implemented** except `embody preview` and `embody build`, which belong to D5 (views and bundles).
 
-The resulting app layout:
+- **One dependency.** *Shipped.* Apps depend on `embody`, which re-exports core, host and genui (`embody`), the test harness (`embody/testing`) and the CLI API (`embody/cli`), and provides the `embody` command.
+- **No entry file.** *Shipped.* `embody start [config|dir]` replaces `src/index.ts`: it loads the config and calls `runApp` from `@embody/host` (create, listen, print the URL, stop on SIGINT/SIGTERM). `embody dev` loads `embody.config.ts` directly, with no build step: Node strips the types (22.18+ or 24) and a module hook resolves relative `.js` imports to the `.ts` sources, so the NodeNext convention works unchanged. `embody dev` restarts the host when any app source changes, not only the config. Both also accept a built `dist/embody.config.js`.
+- **Inferred configuration.** *Shipped.* `appId`, `version`, `port` and `sqlitePath` are optional in `defineApp`; `defineApp({ plugins })` is enough. `resolveAppDefinition` (host) takes the app ID from the nearest `package.json` name without its scope, then the directory name, and the version from that `package.json`, then `0.0.0`. The port defaults to 8080 and the SQLite file to `.embody/app.sqlite` for `embody start` and `.embody/dev.sqlite` for `embody dev`, resolved against the app directory. Environment variables (`PORT`, `DATABASE_FILE`, `DATABASE_URL`) still win.
+- **Workspace dev.** *Shipped.* `embody dev` at a workspace root (`pnpm-workspace.yaml` or `package.json` workspaces, with no config of its own) starts a loopback gateway on port 3000 and every workspace package that has an `embody.config.*`. Each app gets its own port (its declared `port`, else the next free one from 3001), its own SQLite file in its own directory, a generated registration secret and an audience-bound HS256 verifier; the gateway gets a generated owner API key scoped to the workspace's apps and keeps MCP sessions so MCP Apps views work. The gateway URL and owner token go to `.embody/dev-cli.env` (mode 0600, regenerated on every start, `.embody/` self-ignored by git). Editing an app restarts only that app. Duplicate app IDs or ports fail at start. `embody dev --gateway` runs the same for a single app. It replaces the apps' `local-gateway.mjs` and `dev-gateway.mjs`.
+- **Client setup.** *Shipped.* `embody mcp-config <claude-code|claude-desktop|codex|cursor|vscode>` prints a stdio server entry that runs `embody mcp --dev <workspace>`. That command reads the current credential from `.embody/dev-cli.env` at launch and forwards MCP messages unchanged to the local gateway (tools, resources and MCP Apps views), so client configuration never holds a credential and survives restarts. It replaces the apps' `codex-mcp.mjs`. Hosted workspaces keep `embody mcp setup`.
+- **Previews.** *Not in D3.* `embody preview <view>` renders a view with fixture or seed data.
+- **Build and deploy.** *Not in D3.* `embody build` produces the deployable app, including GenUI bundles and the Dockerfile.
+
+The resulting app layout (what `create-embody-app` now generates, plus a test file):
 
 ```text
 apps/kanban/
@@ -223,6 +225,13 @@ apps/kanban/
   src/tracker.ts     # entities and the few real actions
   package.json       # one dependency: embody
 ```
+
+Limits found in D3:
+
+- The hosted starters (`--request-only`, `--durable`) keep `src/index.ts`, a build step and `@embody/*` dependencies: the pinned hosted build recipe (`embody-node24-pnpm-v1`) runs `dist/src/index.js` and serves only the `@embody` scope from its bundled packages. Moving hosted apps to `embody start` needs a new recipe ID that runs `embody start` and bundles `embody`.
+- Running TypeScript directly needs Node 22.18 or later (type stripping and synchronous module hooks), and app sources must use erasable syntax only (no enums or parameter properties); the scaffold sets `erasableSyntaxOnly`.
+- MCP client entries contain absolute paths to Node and the CLI; rerun `embody mcp-config` after moving or upgrading either.
+- The Kanban config still reads a prebuilt `dist/kanban-app.html`; it loses its build step only when D5 replaces custom bundles.
 
 ## 8. Generated tests and `embody check`
 
@@ -241,7 +250,7 @@ Each milestone ends when its exit criteria hold for both reference apps.
 | --- | --- | --- | --- |
 | D1 | API proof | Rewrite Kanban's tracker and the CRM sales plugin against the proposed §4 API in a branch, with the API stubbed over today's hooks | Both rewrites type-check and pass their existing behavior tests; line counts confirm or revise §1.1 |
 | D2 | Declarative entities (**implemented in core**; app migration pending) | §4.1–§4.10 in core | Apps delete `stores()`/`entity()` casts, `defaulted()`, `reference()`, revision checks, status hooks and paging loops |
-| D3 | CLI and conventions | §7 | Apps have no `src/index.ts`, no scripts directory and one Embody dependency |
+| D3 | CLI and conventions (**implemented in the CLI, host and scaffold**; app migration pending) | §7 | Apps have no `src/index.ts`, no scripts directory and one Embody dependency |
 | D4 | Reusable plugins | §6 | Kanban's comments, activity and preferences, and CRM's activities, use first-party plugins |
 | D5 | Views | §5 | Kanban board and CRM pipeline are `collection` views; app CSS, UI scripts, bundler scripts and binding code are deleted |
 | D6 | Tests and check | §8, §9 | Framework-behavior tests removed from apps; `embody check` runs in CI with budgets from §1.1 |

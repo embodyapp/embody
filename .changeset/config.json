@@ -8,6 +8,7 @@
       "@embody/cli",
       "@embody/core",
       "create-embody-app",
+      "embody",
       "@embody/gateway",
       "@embody/host",
       "@embody/mcp",

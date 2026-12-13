@@ -1,14 +1,24 @@
 import { watch, type FSWatcher } from "node:fs";
 import { mkdir } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
-import { pathToFileURL } from "node:url";
 import { Kernel, type EmbodyPlugin, type Principal } from "@embody/core";
 import { localDevVerifier } from "@embody/auth";
-import { appMetadataOf, createHost, WorkflowWorker, type EmbodyHost } from "@embody/host";
+import {
+  appMetadataOf,
+  createHost,
+  resolveAppDefinition,
+  WorkflowWorker,
+  type EmbodyHost,
+} from "@embody/host";
 import { SqliteStorage } from "@embody/storage";
+import { appDirectory, loadApp, locateConfig } from "./config.js";
+
+/** Default SQLite file of a single-app development host, relative to the app. */
+export const DEV_SQLITE_PATH = ".embody/dev.sqlite";
 
 export interface EmbodyDevConfig {
-  readonly appId: string;
+  /** Defaults to the nearest package.json name (see `resolveAppDefinition`). */
+  readonly appId?: string;
   readonly version?: string;
   readonly plugins: readonly EmbodyPlugin[];
   readonly port?: number;
@@ -24,17 +34,18 @@ export interface DevServer {
   readonly targets: readonly string[];
   close(): Promise<void>;
 }
-/** Loads a config module through Node's development TypeScript loader (Node 22.6+/24). */
-export async function loadDevConfig(path = "embody.config.ts"): Promise<EmbodyDevConfig> {
-  const module = (await import(`${pathToFileURL(resolve(path)).href}?t=${Date.now()}`)) as {
-    default?: EmbodyDevConfig;
-  };
-  if (!module.default) throw new Error("embody.config.ts must default-export an EmbodyDevConfig");
-  return module.default;
+/**
+ * Loads an app config straight from its TypeScript source (no build step): a config file or a
+ * directory holding `embody.config.ts`. Relative `.js` imports resolve to `.ts` sources and
+ * defaults are filled (see `loadApp`).
+ */
+export async function loadDevConfig(path?: string, reload = true): Promise<EmbodyDevConfig> {
+  return loadApp(await locateConfig(path), { reload, defaultSqlitePath: DEV_SQLITE_PATH });
 }
 
 /** Starts a loopback-only local host and development inspector. */
-export async function startDevServer(config: EmbodyDevConfig): Promise<DevServer> {
+export async function startDevServer(input: EmbodyDevConfig): Promise<DevServer> {
+  const config = resolveAppDefinition(input);
   const principal = config.principal ?? {
     orgId: "local",
     actorId: "local-developer",
@@ -42,7 +53,7 @@ export async function startDevServer(config: EmbodyDevConfig): Promise<DevServer
     roles: ["developer"],
     scopes: config.plugins.map((plugin) => `${plugin.id}:*`),
   };
-  const filename = resolve(config.sqlitePath ?? ".embody/dev.sqlite");
+  const filename = resolve(config.sqlitePath ?? DEV_SQLITE_PATH);
   await mkdir(dirname(filename), { recursive: true });
   const storage = new SqliteStorage({ filename });
   const app = appMetadataOf(config);
@@ -124,37 +135,70 @@ export async function startDevServer(config: EmbodyDevConfig): Promise<DevServer
   };
 }
 
-/** Restarts the local host after a config edit; a failed reload leaves a visible error and watches on. */
+const IGNORED = /(^|[\\/])(node_modules|\.embody|\.git|dist|coverage)([\\/]|$)/;
+
+/**
+ * Calls `onChange` (debounced) when a source file of the app in `directory` changes. Ignores
+ * dependencies, build output and the app's own `.embody` state.
+ */
+export function watchSources(directory: string, onChange: () => void): { close(): void } {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const watcher: FSWatcher = watch(directory, { recursive: true }, (_event, file) => {
+    const name = file?.toString() ?? "";
+    if (IGNORED.test(name) || !/\.(m?[jt]s|json)$/.test(name)) return;
+    if (timer !== undefined) clearTimeout(timer);
+    timer = setTimeout(onChange, 75);
+  });
+  return {
+    close() {
+      watcher.close();
+      if (timer !== undefined) clearTimeout(timer);
+    },
+  };
+}
+
+/**
+ * Runs the app's TypeScript config directly and restarts the local host when the config or any
+ * app source changes; a failed reload leaves a visible error and watches on.
+ */
 export function watchDevServer(
   path: string | undefined,
   onServer: (server: DevServer) => void,
   onError: (error: unknown) => void,
 ): { close(): Promise<void> } {
-  const configPath = resolve(path ?? "embody.config.ts");
   let server: DevServer | undefined;
-  let timer: ReturnType<typeof setTimeout> | undefined;
+  let watcher: { close(): void } | undefined;
+  let closed = false;
   let reloading = Promise.resolve();
   const reload = (): void => {
     reloading = reloading.then(async () => {
+      if (closed) return;
       try {
-        const config = await loadDevConfig(configPath);
+        const config = await loadApp(await locateConfig(path), {
+          reload: server !== undefined,
+          defaultSqlitePath: DEV_SQLITE_PATH,
+        });
+        watcher ??= watchSources(config.directory, reload);
         await server?.close();
+        server = undefined;
         server = await startDevServer(config);
         onServer(server);
       } catch (error) {
+        // Watch the config's directory even when the first load fails, so a fix is picked up.
+        const target = resolve(path ?? ".");
+        watcher ??= watchSources(
+          /\.(m?[jt]s)$/.test(target) ? appDirectory(target) : target,
+          reload,
+        );
         onError(error);
       }
     });
   };
-  const watcher: FSWatcher = watch(configPath, () => {
-    if (timer !== undefined) clearTimeout(timer);
-    timer = setTimeout(reload, 75);
-  });
   reload();
   return {
     async close() {
-      watcher.close();
-      if (timer !== undefined) clearTimeout(timer);
+      closed = true;
+      watcher?.close();
       await reloading;
       await server?.close();
     },

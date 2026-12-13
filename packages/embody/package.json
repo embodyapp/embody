@@ -1,0 +1,63 @@
+{
+  "name": "embody",
+  "version": "0.1.0",
+  "description": "Everything an Embody app needs in one dependency: core, host, GenUI, testing and the embody CLI.",
+  "license": "Elastic-2.0",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/embodyapp/embody.git",
+    "directory": "packages/embody"
+  },
+  "homepage": "https://github.com/embodyapp/embody#readme",
+  "bugs": "https://github.com/embodyapp/embody/issues",
+  "type": "module",
+  "sideEffects": false,
+  "files": [
+    "bin",
+    "dist",
+    "README.md",
+    "NOTICE"
+  ],
+  "bin": {
+    "embody": "./bin/embody.js"
+  },
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    },
+    "./testing": {
+      "types": "./dist/testing.d.ts",
+      "import": "./dist/testing.js"
+    },
+    "./cli": {
+      "types": "./dist/cli.d.ts",
+      "import": "./dist/cli.js"
+    }
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "clean": "rm -rf dist tsconfig.tsbuildinfo",
+    "test": "vitest run",
+    "typecheck": "tsc -p tsconfig.json --noEmit"
+  },
+  "engines": {
+    "node": "^22.0.0 || ^24.0.0"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "dependencies": {
+    "@embody/cli": "workspace:*",
+    "@embody/core": "workspace:*",
+    "@embody/genui": "workspace:*",
+    "@embody/host": "workspace:*",
+    "@embody/testing": "workspace:*"
+  },
+  "devDependencies": {
+    "@types/node": "^22.20.1",
+    "create-embody-app": "workspace:*",
+    "typescript": "^5.9.3",
+    "vitest": "^4.1.11"
+  }
+}

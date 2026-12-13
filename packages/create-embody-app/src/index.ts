@@ -30,8 +30,71 @@ function assertName(name: string): void {
   if (!namePattern.test(name) || name.length > 63 || name === "." || name === "..")
     throw new Error("Project name must use lowercase letters, digits, and hyphens");
 }
-function template(name: string, profile: ScaffoldProfile): Readonly<Record<string, string>> {
-  const hosted = profile !== "reference";
+/**
+ * The reference starter is declarations only (D3): `embody.config.ts`, one plugin file and the
+ * single `embody` dependency. `embody dev` and `embody start` run the TypeScript directly, so
+ * there is no entry file, build step or scripts directory.
+ */
+function referenceTemplate(name: string): Readonly<Record<string, string>> {
+  return {
+    "package.json":
+      JSON.stringify(
+        {
+          name,
+          private: true,
+          version: "0.1.0",
+          license: "UNLICENSED",
+          type: "module",
+          engines: { node: "^22.18.0 || ^24.0.0" },
+          scripts: {
+            dev: "embody dev",
+            start: "embody start",
+            typecheck: "tsc --noEmit",
+            test: "vitest run",
+          },
+          dependencies: { embody: `^${packageVersion}` },
+          devDependencies: {
+            "@types/node": "^22.20.1",
+            typescript: "^5.9.3",
+            vitest: "^4.0.18",
+          },
+        },
+        null,
+        2,
+      ) + "\n",
+    "tsconfig.json":
+      JSON.stringify(
+        {
+          compilerOptions: {
+            target: "ES2022",
+            module: "NodeNext",
+            moduleResolution: "NodeNext",
+            strict: true,
+            noEmit: true,
+            // Node runs these files by stripping types: keep to syntax it can erase.
+            erasableSyntaxOnly: true,
+            verbatimModuleSyntax: true,
+            skipLibCheck: true,
+          },
+          include: ["src/**/*.ts", "embody.config.ts"],
+        },
+        null,
+        2,
+      ) + "\n",
+    "embody.config.ts": `import { defineApp } from "embody";\nimport app from "./src/app.js";\n\n// App ID and version come from package.json; port and database path have defaults.\nexport default defineApp({\n  title: "${name}",\n  description: "Describe what this app does for people and agents.",\n  plugins: [app],\n});\n`,
+    "src/app.ts": `import { definePlugin, z } from "embody";\n\nexport default definePlugin({\n  id: "app",\n  version: "0.1.0",\n  entities: {\n    note: { schema: z.object({ title: z.string().min(1), done: z.boolean().default(false) }) },\n  },\n  actions: {\n    ping: { effect: "read", input: z.object({}), handler: () => ({ ok: true }) },\n  },\n});\n`,
+    "src/app.test.ts": `import { expect, it } from "vitest";\nimport { createTestHarness } from "embody/testing";\nimport config from "../embody.config.js";\n\nit("runs the starter action", async () => {\n  const harness = await createTestHarness({ plugins: config.plugins });\n  try {\n    expect(await harness.call("app.ping", {})).toEqual({ ok: true });\n  } finally {\n    await harness.close();\n  }\n});\n`,
+    "README.md": `# ${name}\n\nAn Embody app: \`embody.config.ts\` declares the app and \`src/app.ts\` its plugin.\n\n- \`pnpm install\`, then \`pnpm dev\` runs the app from source with a loopback-only inspector and reloads on save.\n- \`pnpm start\` runs the app host (\`embody start\`); configure it with environment variables such as \`PORT\`, \`DATABASE_FILE\` or \`DATABASE_URL\`.\n- \`pnpm test\` runs the tests.\n\nInside a workspace, \`embody dev\` at the workspace root starts a local gateway and every app; \`embody mcp-config <client>\` prints the MCP client configuration for it.\n\nThis generated application belongs to its creator and is UNLICENSED by default. Choose and add your own license before distributing it.\n`,
+    ".env.example": "# Add deployment credentials here; never commit .env\n",
+    ".gitignore": "node_modules\n.embody\n.env\n",
+    ".dockerignore": "node_modules\n.git\n.env\n.embody\n",
+    Dockerfile:
+      'FROM node:24-alpine\nWORKDIR /app\nCOPY . .\nRUN npm install && chown -R node:node /app\nUSER node\nENV NODE_ENV=production\nEXPOSE 8080\nHEALTHCHECK CMD node -e "fetch(\'http://127.0.0.1:8080/health\').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"\nCMD ["node_modules/.bin/embody", "start"]\n',
+  };
+}
+
+/** Hosted starters keep the pinned build recipe's layout: compiled `dist/src/index.js`. */
+function hostedTemplate(name: string): Readonly<Record<string, string>> {
   return {
     "package.json":
       JSON.stringify(
@@ -87,9 +150,8 @@ function template(name: string, profile: ScaffoldProfile): Readonly<Record<strin
     "src/plugin.ts": `export { default } from "../embody.config.js";\n`,
     "src/plugin.test.ts": `import { expect, it } from "vitest";\nimport { createTestHarness } from "@embody/testing";\nimport config from "../embody.config.js";\n\nit("runs the starter action", async () => {\n  const harness = await createTestHarness({ plugins: config.plugins });\n  try { expect(await harness.call("app.ping", {})).toEqual({ ok: true }); } finally { await harness.close(); }\n});\n`,
     "README.md": `# ${name}\n\nRun \`pnpm install\`, \`pnpm test\`, then \`pnpm dev\`. The dev host is loopback-only.\n\nDurable workflows can be added with \`defineWorkflow(inputSchema)({ version, steps })\`; start them through the generated \`<plugin>.<workflow>.start\` action and use idempotent external side effects.\n\nThis generated application belongs to its creator and is UNLICENSED by default. Choose and add your own license before distributing it.\n`,
-    ".env.example": hosted
-      ? "NODE_ENV=production\nEMBODY_HOST_PROFILE=hosted\nDATABASE_URL=postgresql://runtime@db/app\nEMBODY_WORKSPACE_ID=ws_replace123\nGATEWAY_JWT_ISSUER=https://gateway.example\nGATEWAY_JWKS_URL=https://gateway.example/.well-known/jwks.json\n# Pre-migrate separately. Never pass migration credentials to this process.\n"
-      : "# Add deployment credentials here; never commit .env\n",
+    ".env.example":
+      "NODE_ENV=production\nEMBODY_HOST_PROFILE=hosted\nDATABASE_URL=postgresql://runtime@db/app\nEMBODY_WORKSPACE_ID=ws_replace123\nGATEWAY_JWT_ISSUER=https://gateway.example\nGATEWAY_JWKS_URL=https://gateway.example/.well-known/jwks.json\n# Pre-migrate separately. Never pass migration credentials to this process.\n",
     ".gitignore": "node_modules\ndist\n.embody\n.env\n",
     ".dockerignore": "node_modules\ndist\n.git\n.env\n",
     Dockerfile:
@@ -114,7 +176,9 @@ export async function createApp(options: CreateAppOptions): Promise<CreatedApp> 
   const profile = options.profile ?? "reference";
   if (profile !== "reference" && profile !== "request-only" && profile !== "durable")
     throw new Error("Unsupported scaffold profile");
-  const files = { ...template(options.name, profile) };
+  const files = {
+    ...(profile === "reference" ? referenceTemplate(options.name) : hostedTemplate(options.name)),
+  };
   // M14: the static hosted declaration `embody deploy` submits (the CLI never runs project code;
   // the isolated build checks it against the built app).
   const hostedDeclaration =

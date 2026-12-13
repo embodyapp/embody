@@ -11,7 +11,42 @@ export {
   type DevServer,
   type EmbodyDevConfig,
 } from "./dev.js";
-export { startMcpBridge, type McpBridge, type McpBridgeOptions } from "./mcp-bridge.js";
+export {
+  startMcpBridge,
+  startMcpProxy,
+  type McpBridge,
+  type McpBridgeOptions,
+  type McpProxyOptions,
+} from "./mcp-bridge.js";
+export {
+  CONFIG_FILES,
+  enableSourceLoading,
+  findConfig,
+  loadApp,
+  locateConfig,
+  type LoadedApp,
+} from "./config.js";
+export { startApp, START_SQLITE_PATH } from "./start.js";
+export { DEV_SQLITE_PATH } from "./dev.js";
+export {
+  DEV_CREDENTIALS_FILE,
+  DEV_GATEWAY_PORT,
+  isWorkspaceRoot,
+  readDevCredentials,
+  runWorkspaceDev,
+  startLocalGateway,
+  workspaceApps,
+  type LocalGateway,
+  type LocalGatewayApp,
+  type LocalGatewayOptions,
+} from "./workspace.js";
+export {
+  MCP_CLIENTS,
+  mcpClientConfig,
+  runMcpConfig,
+  type McpClient,
+  type McpConfigOptions,
+} from "./mcp-config.js";
 import { runSourceCommand } from "./source.js";
 import { EXIT, USAGE as MANAGE_USAGE, runManageCommand } from "./manage.js";
 import { joinUrl as gatewayUrl, resolveTarget, TargetError } from "./target.js";
@@ -199,7 +234,7 @@ function validate(value: unknown, schema: Schema, path = "input"): void {
 function usage(io: CliIo, code: number = EXIT.usage): number {
   return fail(
     io,
-    `Usage: embody dev [configPath] | embody mcp --url <endpoint> [--token <token>] | embody source pack|upload [dir] [--workspace <ws>] [--app <app>] [--out <file>] | embody apps list|inspect <app> | embody <app> <entity> <create|get|list|update|delete> [id] [--flags] | embody <app> <action> [--flags]\n${MANAGE_USAGE}\nGlobal: --profile <name> --base-url <url> --token <token> --output json|table --request-timeout <seconds>`,
+    `Usage: embody dev [config|dir] [--gateway] [--port <gateway port>] | embody start [config|dir] | embody mcp --url <endpoint> [--token <token>] | embody mcp --dev [workspace] | embody mcp-config <client> [--dir <workspace>] [--name <server>] | embody source pack|upload [dir] [--workspace <ws>] [--app <app>] [--out <file>] | embody apps list|inspect <app> | embody <app> <entity> <create|get|list|update|delete> [id] [--flags] | embody <app> <action> [--flags]\n${MANAGE_USAGE}\nGlobal: --profile <name> --base-url <url> --token <token> --output json|table --request-timeout <seconds>`,
     code,
   );
 }

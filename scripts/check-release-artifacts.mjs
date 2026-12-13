@@ -8,7 +8,9 @@ const packages = JSON.parse(
 ).filter(
   (entry) =>
     entry.path?.includes("/packages/") &&
-    (entry.name?.startsWith("@embody/") || entry.name === "create-embody-app"),
+    (entry.name?.startsWith("@embody/") ||
+      entry.name === "create-embody-app" ||
+      entry.name === "embody"),
 );
 const directory = mkdtempSync(join(tmpdir(), "embody-pack-"));
 try {
