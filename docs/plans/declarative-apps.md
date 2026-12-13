@@ -1,6 +1,6 @@
 # Declarative apps: developer experience plan
 
-**Status: proposed.** Written against `main` at `d1bf54e`, using the Kanban and CRM apps in the `embody-apps` repository as evidence.
+**Status: framework implemented (D2–D6); app migration pending.** Each section below records what shipped and its limits. Written against `main` at `d1bf54e`, using the Kanban and CRM apps in the `embody-apps` repository as evidence.
 
 **Related:** [Spec 02](../specs/02-plugin-microkernel-spi.md), [Spec 03](../specs/03-dynamic-entity-engine.md), [Spec 07](../specs/07-developer-tooling-testing.md), [ADR 0005](../adr/0005-generative-ui-presentation.md), [Mechanical safety guide](../guides/04-mechanical-safety-guardrails.md).
 
@@ -223,7 +223,7 @@ A first-party plugin follows rule 2: it exists because at least two apps need it
 
 ## 7. CLI and conventions (`@embody/cli`)
 
-**Status (D3): implemented** except `embody preview` and `embody build`, which belong to D5 (views and bundles).
+**Status (D3): implemented.** `embody build` shipped with D5 (it bundles custom views); `embody preview` has not shipped. The Dockerfile part of `embody build` has not shipped either: the scaffold writes one.
 
 - **One dependency.** *Shipped.* Apps depend on `embody`, which re-exports core, host and genui (`embody`), the test harness (`embody/testing`) and the CLI API (`embody/cli`), and provides the `embody` command.
 - **No entry file.** *Shipped.* `embody start [config|dir]` replaces `src/index.ts`: it loads the config and calls `runApp` from `@embody/host` (create, listen, print the URL, stop on SIGINT/SIGTERM). `embody dev` loads `embody.config.ts` directly, with no build step: Node strips the types (22.18+ or 24) and a module hook resolves relative `.js` imports to the `.ts` sources, so the NodeNext convention works unchanged. `embody dev` restarts the host when any app source changes, not only the config. Both also accept a built `dist/embody.config.js`.
@@ -270,7 +270,7 @@ Each milestone ends when its exit criteria hold for both reference apps.
 
 | # | Milestone | Scope | Exit criteria |
 | --- | --- | --- | --- |
-| D1 | API proof | Rewrite Kanban's tracker and the CRM sales plugin against the proposed §4 API in a branch, with the API stubbed over today's hooks | Both rewrites type-check and pass their existing behavior tests; line counts confirm or revise §1.1 |
+| D1 | API proof (**superseded**: the §4 API was implemented directly in D2; the line counts in §1.1 are confirmed when the apps migrate) | Rewrite Kanban's tracker and the CRM sales plugin against the proposed §4 API in a branch, with the API stubbed over today's hooks | Both rewrites type-check and pass their existing behavior tests; line counts confirm or revise §1.1 |
 | D2 | Declarative entities (**implemented in core**; app migration pending) | §4.1–§4.10 in core | Apps delete `stores()`/`entity()` casts, `defaulted()`, `reference()`, revision checks, status hooks and paging loops |
 | D3 | CLI and conventions (**implemented in the CLI, host and scaffold**; app migration pending) | §7 | Apps have no `src/index.ts`, no scripts directory and one Embody dependency |
 | D4 | Reusable plugins (**implemented in `@embody/plugins`**; app migration pending) | §6 | Kanban's comments, activity and preferences, and CRM's activities, use first-party plugins |
