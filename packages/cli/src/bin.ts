@@ -16,6 +16,10 @@ import {
 import { nearestWorkspace } from "./mcp-config.js";
 import { buildViews, describeBuilt } from "./build.js";
 import { loadApp } from "./config.js";
+import { budgetOf, checkApp, formatCheck, type CheckReport } from "./check.js";
+import { workspaceApps } from "./workspace.js";
+import { compileManifest } from "@embody/core";
+import { runConformance } from "@embody/testing";
 
 const controller = new AbortController();
 process.once("SIGINT", () => controller.abort());
@@ -187,10 +191,75 @@ async function build(args: readonly string[]): Promise<number> {
   }
 }
 
+/** `embody test [config|dir]`: runs the conformance checks generated from declarations. */
+async function test(args: readonly string[]): Promise<number> {
+  const verbose = args.includes("--verbose");
+  const rest = args.filter((arg) => arg !== "--verbose");
+  if (rest.length > 1 || rest[0]?.startsWith("--")) {
+    console.error("Usage: embody test [config|dir] [--verbose]");
+    return rest[0] === "--help" ? 0 : 2;
+  }
+  try {
+    const app = await loadApp(await locateConfig(rest[0]));
+    const report = await runConformance(app.plugins);
+    for (const result of report.results)
+      if (result.status !== "pass" || verbose)
+        console.log(
+          `${result.status === "pass" ? "ok  " : result.status === "fail" ? "FAIL" : "skip"} ${result.name}${result.detail ? `: ${result.detail}` : ""}`,
+        );
+    console.log(
+      `${app.appId}: ${report.passed} passed, ${report.failed} failed, ${report.skipped} skipped`,
+    );
+    return report.failed > 0 ? 1 : 0;
+  } catch (error) {
+    console.error(message(error, "Conformance run failed"));
+    return 1;
+  }
+}
+
+/** `embody check [config|dir] [--json]`: non-declarative lines, duplicate hooks and budgets. */
+async function check(args: readonly string[]): Promise<number> {
+  const json = args.includes("--json");
+  const rest = args.filter((arg) => arg !== "--json");
+  if (rest.length > 1 || rest[0]?.startsWith("--")) {
+    console.error("Usage: embody check [config|dir] [--json]");
+    return rest[0] === "--help" ? 0 : 2;
+  }
+  try {
+    const directory = resolve(rest[0] ?? ".");
+    const configs =
+      !/\.(m?[jt]s)$/.test(directory) &&
+      (await findConfig(directory)) === undefined &&
+      (await isWorkspaceRoot(directory))
+        ? await workspaceApps(directory)
+        : [await locateConfig(rest[0])];
+    const reports: CheckReport[] = [];
+    for (const config of configs) {
+      const app = await loadApp(config);
+      const budget = await budgetOf(app.directory);
+      reports.push(
+        await checkApp({
+          appId: app.appId,
+          directory: app.directory,
+          manifest: compileManifest(app.plugins),
+          ...(budget === undefined ? {} : { budget }),
+        }),
+      );
+    }
+    console.log(json ? JSON.stringify(reports, null, 2) : reports.map(formatCheck).join("\n\n"));
+    return reports.some((report) => report.overBudget) ? 1 : 0;
+  } catch (error) {
+    console.error(message(error, "Check failed"));
+    return 1;
+  }
+}
+
 const [command, ...rest] = process.argv.slice(2);
 if (command === "dev") process.exitCode = await dev(rest);
 else if (command === "start") process.exitCode = await start(rest);
 else if (command === "build") process.exitCode = await build(rest);
+else if (command === "test") process.exitCode = await test(rest);
+else if (command === "check") process.exitCode = await check(rest);
 else if (command === "mcp" && rest[0] !== "setup") process.exitCode = await mcp(rest);
 else if (command === "mcp-config")
   process.exitCode = await runMcpConfig(rest, { stdout: process.stdout, stderr: process.stderr });

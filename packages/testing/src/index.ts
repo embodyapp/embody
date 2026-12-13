@@ -377,3 +377,10 @@ export async function createTestHarness<const TPlugins extends readonly EmbodyPl
     throw error;
   }
 }
+
+export {
+  runConformance,
+  type ConformanceOptions,
+  type ConformanceReport,
+  type ConformanceResult,
+} from "./conformance.js";

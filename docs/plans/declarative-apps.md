@@ -251,6 +251,12 @@ Limits found in D3:
 
 ## 8. Generated tests and `embody check`
 
+**Status (D6): implemented.**
+
+- **`embody test [config|dir]`** runs `runConformance(plugins)` from `@embody/testing` (also usable from an app's own Vitest suite). It derives checks from the manifest's declarations and runs them on a fresh SQLite kernel: a sample record per entity; for references, a missing ID is refused and `restrict`, `cascade` and `nullify` behave on delete; for states, every allowed and forbidden transition from every reachable state, non-initial creation refused and required fields per state; stale `expectedRevision` refused; history sequenced, attributed and immutable; archived records leave the default list; `move` reorders; and `create`, `update` and `delete` policies refuse an outside caller and admit one within the rule. Samples come from the generated input schemas (referenced records are created first); an entity it cannot sample (patterns, required lists, self references, records a custom hook refuses) is skipped, not failed. A hook that contradicts a declaration fails the run.
+- **`embody check [config|dir] [--json]`** reports non-declarative lines per app, by file: lines inside function bodies (a function whose body is only an object literal, such as `definePlugin`'s second argument, is walked instead), top-level statements that run, and whole CSS, HTML and `scripts/` files. Tests, type declarations, tool configs, `dist` and `node_modules` are excluded, as are schemas and other declarations. It lists hooks that seem to repeat a declaration (looking up an `…Id` field that should be a `ref()`, re-checking a declared reference, enforcing a status rule without `states`, checking a revision) and exits 1 when an app exceeds `embody.check.budget` in its `package.json`. At a workspace root it checks every app.
+- The line count is a heuristic over source text, not a semantic analysis; the duplicate-hook findings are suggestions to review.
+
 - **Conformance tests.** `embody test` generates tests from declarations: every allowed and forbidden transition, required fields per state, reference existence and delete behavior, revision conflicts, history append-only rules, policies by actor and role, ordering moves. Apps write tests only for custom actions and hooks.
 - **`embody check`** reports non-declarative lines per app (§1.1), lists custom hooks that duplicate a declaration (for example a hook that checks a referenced record exists), and fails when an app exceeds its configured budget.
 
@@ -269,7 +275,7 @@ Each milestone ends when its exit criteria hold for both reference apps.
 | D3 | CLI and conventions (**implemented in the CLI, host and scaffold**; app migration pending) | §7 | Apps have no `src/index.ts`, no scripts directory and one Embody dependency |
 | D4 | Reusable plugins (**implemented in `@embody/plugins`**; app migration pending) | §6 | Kanban's comments, activity and preferences, and CRM's activities, use first-party plugins |
 | D5 | Views (**implemented in genui, host and CLI**; app migration pending) | §5 | Kanban board and CRM pipeline are `collection` views; app CSS, UI scripts, bundler scripts and binding code are deleted |
-| D6 | Tests and check | §8, §9 | Framework-behavior tests removed from apps; `embody check` runs in CI with budgets from §1.1 |
+| D6 | Tests and check (**implemented in testing and CLI**; app adoption and CI budgets pending) | §8, §9 | Framework-behavior tests removed from apps; `embody check` runs in CI with budgets from §1.1 |
 
 D2 and D3 are independent and can run in parallel. D5 depends on D2 (states, ordering, references) for its move semantics.
 

@@ -206,12 +206,18 @@ importers:
       '@embody/storage':
         specifier: workspace:*
         version: link:../storage
+      '@embody/testing':
+        specifier: workspace:*
+        version: link:../testing
       '@modelcontextprotocol/sdk':
         specifier: 1.32.1
         version: 1.32.1(supports-color@8.1.1)(zod@4.6.7)
       esbuild:
         specifier: 0.28.2
         version: 0.28.2
+      typescript:
+        specifier: ^5.9.3
+        version: 5.9.3
     devDependencies:
       '@types/node':
         specifier: ^22.20.1

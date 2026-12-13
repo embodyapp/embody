@@ -303,3 +303,67 @@ it("embody build bundles custom views into hash-pinned HTML, and hosts refuse un
   expect(html).toContain(`script-src 'sha256-${digest}'`);
   expect(script).toContain("Board ready");
 });
+
+it("embody test runs the conformance checks generated from an app's declarations", async () => {
+  const root = await fixture();
+  await writeApp(root, "deals");
+  await writeFile(
+    join(root, "src", "plugin.ts"),
+    `import { definePlugin, z } from "@embody/core";\n\nexport default definePlugin({\n  id: "deals",\n  version: "1.0.0",\n  entities: {\n    deal: {\n      schema: z.object({ name: z.string().min(1), stage: z.enum(["open", "won", "lost"]).default("open"), lossReason: z.string().nullable().default(null) }),\n      states: { field: "stage", transitions: { open: ["won", "lost"], won: [], lost: ["open"] }, initial: ["open"], requires: { lost: ["lossReason"] } },\n    },\n  },\n});\n`,
+  );
+  const passing = run(["test"], root);
+  expect(await passing.exit()).toBe(0);
+  expect(passing.output()).toMatch(/deals: \d+ passed, 0 failed/);
+  // A hook that contradicts the declared transitions is reported.
+  await writeFile(
+    join(root, "src", "plugin.ts"),
+    (await readFile(join(root, "src", "plugin.ts"), "utf8")).replace(
+      "  entities: {",
+      '  hooks: { "deals.deal.beforeUpdate": () => { throw new Error("Deals are frozen"); } },\n  entities: {',
+    ),
+  );
+  const failing = run(["test"], root);
+  expect(await failing.exit()).toBe(1);
+  expect(failing.output()).toContain("FAIL deals.deal states: open → won is allowed");
+});
+
+it("embody check counts non-declarative lines, flags duplicate hooks and enforces budgets", async () => {
+  const root = await fixture();
+  await writeApp(root, "crm");
+  await writeFile(
+    join(root, "src", "plugin.ts"),
+    `import { definePlugin, z } from "@embody/core";\n\nexport default definePlugin({\n  id: "crm",\n  version: "1.0.0",\n  entities: {\n    account: { schema: z.object({ name: z.string() }) },\n    contact: { schema: z.object({ accountId: z.string(), name: z.string() }) },\n  },\n  hooks: {\n    "crm.contact.beforeCreate": async (payload, ctx) => {\n      const { data } = payload as { data: { accountId: string } };\n      await ctx.entities["account"]!.get(data.accountId);\n    },\n  },\n});\n`,
+  );
+  await writeFile(join(root, "src", "theme.css"), "main {\n  color: red;\n}\n");
+  await writeFile(join(root, "src", "plugin.test.ts"), "throw new Error('tests do not count');\n");
+  const report = run(["check", "--json"], root);
+  expect(await report.exit()).toBe(0);
+  const [app] = JSON.parse(report.output()) as {
+    appId: string;
+    lines: number;
+    files: { path: string; lines: number }[];
+    duplicates: { hook: string; suggestion: string }[];
+  }[];
+  expect(app!.appId).toBe("crm");
+  expect(app!.files).toEqual(
+    expect.arrayContaining([
+      { path: join("src", "plugin.ts"), lines: 4 },
+      { path: join("src", "theme.css"), lines: 3 },
+    ]),
+  );
+  expect(app!.files.some((file) => file.path.includes("test"))).toBe(false);
+  expect(app!.duplicates).toEqual([
+    expect.objectContaining({
+      hook: "crm.contact.beforeCreate",
+      suggestion: expect.stringContaining("declare it with ref()") as string,
+    }),
+  ]);
+  const packageJson = JSON.parse(await readFile(join(root, "package.json"), "utf8")) as object;
+  await writeFile(
+    join(root, "package.json"),
+    JSON.stringify({ ...packageJson, embody: { check: { budget: 5 } } }),
+  );
+  const over = run(["check"], root);
+  expect(await over.exit()).toBe(1);
+  expect(over.output()).toContain("crm: 7 non-declarative lines (budget 5, OVER)");
+});
