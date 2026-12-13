@@ -181,6 +181,8 @@ export function cloudLoggingFilter(
   return clauses.join("\n");
 }
 
+const MAX_PROVIDER_PAGES = 5;
+
 export function cloudLoggingProvider(options: CloudLoggingProviderOptions): LogProvider {
   if (!/^[a-z][a-z0-9-]{4,61}[a-z0-9]$/.test(options.project))
     throw new TypeError("Invalid GCP project");
@@ -195,55 +197,88 @@ export function cloudLoggingProvider(options: CloudLoggingProviderOptions): LogP
       const scope = checked(query);
       const services = new Set(scope.services.map((entry) => entry.service));
       const signal = AbortSignal.any([query.signal, AbortSignal.timeout(timeoutMs)]);
-      const response = await fetcher("https://logging.googleapis.com/v2/entries:list", {
-        method: "POST",
-        redirect: "error",
-        signal,
-        headers: {
-          authorization: `Bearer ${await token()}`,
-          "content-type": "application/json",
-        },
-        body: JSON.stringify({
-          resourceNames: [`projects/${options.project}`],
-          filter,
-          orderBy: "timestamp desc",
-          pageSize: Math.min(query.limit + 1, MANAGEMENT_LIMITS.maxLogEntries + 1),
-        }),
-      });
-      if (!response.ok) throw new Error(`Cloud Logging answered ${response.status}`);
-      const body = record(await response.json());
-      const entries = Array.isArray(body["entries"]) ? body["entries"] : [];
+      const bearer = `Bearer ${await token()}`;
+      const want = Math.min(query.limit + 1, MANAGEMENT_LIMITS.maxLogEntries + 1);
+      const pageSize = Math.min(
+        Math.max(want + 1, query.before ? 50 : want + 1),
+        MANAGEMENT_LIMITS.maxLogEntries + 2,
+      );
       const result: LogEntry[] = [];
-      for (const value of entries.slice(0, MANAGEMENT_LIMITS.maxLogEntries + 1)) {
-        const entry = record(value);
-        const service = text(record(record(entry["resource"])["labels"])["service_name"]) ?? "";
-        const labels = record(entry["labels"]);
-        // Re-check the source on our side: the filter is not the only guard.
-        let source: "gateway" | "app";
-        if (services.has(service)) source = "app";
-        else if (
-          query.deploymentId === undefined &&
-          gatewayServices.has(service) &&
-          labels[LOG_LABELS.workspaceId] === query.workspaceId &&
-          scope.aliases.includes(String(labels[LOG_LABELS.appId]))
-        )
-          source = "gateway";
-        else continue;
-        const mapped = runtimeEntry(
-          {
-            id: text(entry["insertId"]) ?? "",
-            time: text(entry["timestamp"]) ?? "",
-            ...(text(entry["severity"]) ? { severity: text(entry["severity"])! } : {}),
-            payload:
-              entry["jsonPayload"] !== undefined
-                ? record(entry["jsonPayload"])
-                : (text(entry["textPayload"]) ?? ""),
+      const seen = new Set<string>();
+      let pageToken: string | undefined;
+      let lastEntryMs: number | undefined;
+      // Cloud Logging sorts by microsecond timestamp while cursors carry whole milliseconds and
+      // tie-break by insertId. Drain same-millisecond bursts across bounded provider pages until
+      // we hold `want` entries strictly newer than the last seen raw millisecond (or exhaust pages).
+      for (let page = 0; page < MAX_PROVIDER_PAGES; page += 1) {
+        const response = await fetcher("https://logging.googleapis.com/v2/entries:list", {
+          method: "POST",
+          redirect: "error",
+          signal,
+          headers: {
+            authorization: bearer,
+            "content-type": "application/json",
           },
-          source,
-        );
-        if (mapped && olderThan(mapped, query.before)) result.push(mapped);
+          body: JSON.stringify({
+            resourceNames: [`projects/${options.project}`],
+            filter,
+            orderBy: "timestamp desc",
+            pageSize,
+            ...(pageToken ? { pageToken } : {}),
+          }),
+        });
+        if (!response.ok) throw new Error(`Cloud Logging answered ${response.status}`);
+        const body = record(await response.json());
+        const entries = Array.isArray(body["entries"]) ? body["entries"] : [];
+        for (const value of entries.slice(0, pageSize)) {
+          const entry = record(value);
+          const rawTime = text(entry["timestamp"]) ?? "";
+          const rawMs = Date.parse(rawTime);
+          if (Number.isFinite(rawMs) && (lastEntryMs === undefined || rawMs < lastEntryMs))
+            lastEntryMs = rawMs;
+          const service = text(record(record(entry["resource"])["labels"])["service_name"]) ?? "";
+          const labels = record(entry["labels"]);
+          // Re-check the source on our side: the filter is not the only guard.
+          let source: "gateway" | "app";
+          if (services.has(service)) source = "app";
+          else if (
+            query.deploymentId === undefined &&
+            gatewayServices.has(service) &&
+            labels[LOG_LABELS.workspaceId] === query.workspaceId &&
+            scope.aliases.includes(String(labels[LOG_LABELS.appId]))
+          )
+            source = "gateway";
+          else continue;
+          const mapped = runtimeEntry(
+            {
+              id: text(entry["insertId"]) ?? "",
+              time: rawTime,
+              ...(text(entry["severity"]) ? { severity: text(entry["severity"])! } : {}),
+              payload:
+                entry["jsonPayload"] !== undefined
+                  ? record(entry["jsonPayload"])
+                  : (text(entry["textPayload"]) ?? ""),
+            },
+            source,
+          );
+          if (!mapped || !olderThan(mapped, query.before)) continue;
+          const key = `${mapped.time}:${mapped.id}`;
+          if (seen.has(key)) continue;
+          seen.add(key);
+          result.push(mapped);
+        }
+        result.sort(newestFirst);
+        const nextPageToken = text(body["nextPageToken"]);
+        if (!nextPageToken || entries.length === 0) break;
+        if (
+          result.length >= want &&
+          lastEntryMs !== undefined &&
+          lastEntryMs < Date.parse(result[want - 1]!.time)
+        )
+          break;
+        pageToken = nextPageToken;
       }
-      return result.sort(newestFirst).slice(0, query.limit + 1);
+      return result.slice(0, want);
     },
     consoleUrl(query) {
       const filter = cloudLoggingFilter(query, options.gatewayServices);
