@@ -95,12 +95,24 @@ function visibleApps(
     }));
 }
 /** Namespace wildcards for a full connection; read-effect actions only for a read-only one. */
+/**
+ * Scopes both checks accept, like workspace keys carry: the gateway authorizes `<appId>:<target>`
+ * and the app's kernel authorizes the target itself (`<plugin>.<action>`) or its plugin namespace
+ * (`<plugin>:*`). An app's plugin ids need not equal its app id (Kanban: app "kanban", plugins
+ * "tracker", "workspace"), so the app id alone is not enough for the kernel.
+ */
 function oauthPrincipalScopes(apps: readonly RegisteredApp[], readOnly: boolean): string[] {
-  if (!readOnly) return [...new Set(apps.map((app) => `${app.appId}:*`))];
   const scopes: string[] = [];
-  for (const app of apps)
-    for (const [target, action] of Object.entries(app.manifest.actions))
-      if (action.effect === "read") scopes.push(`${app.appId}:${target}`);
+  for (const app of apps) {
+    if (!readOnly) scopes.push(`${app.appId}:*`);
+    for (const [target, action] of Object.entries(app.manifest.actions)) {
+      if (!readOnly) {
+        const plugin = target.split(".")[0];
+        if (plugin) scopes.push(`${plugin}:*`);
+      } else if (action.effect === "read") scopes.push(`${app.appId}:${target}`, target);
+    }
+  }
+  if (!readOnly) return [...new Set(scopes)];
   // principalSchema caps scopes; keep a deterministic prefix (follow-up in the P15-07 plan).
   return [...new Set(scopes)].sort().slice(0, MAX_PRINCIPAL_SCOPES);
 }
