@@ -190,7 +190,32 @@ export function mountGenUiWeb(
       case "badge": {
         const badge = element("span", node.text);
         badge.className = "genui-badge";
+        badge.dataset["tone"] = node.tone ?? "neutral";
         return badge;
+      }
+      case "item": {
+        const item = element("article");
+        item.className = "genui-item";
+        item.setAttribute("aria-label", node.title);
+        const head = element("div");
+        head.className = "genui-item-head";
+        const title = element(`h${Math.min(level, 6)}`, node.title);
+        title.className = "genui-item-title";
+        head.append(title);
+        if (node.badge) {
+          const badge = element("span", node.badge.text);
+          badge.className = "genui-badge";
+          badge.dataset["tone"] = node.badge.tone ?? "neutral";
+          head.append(badge);
+        }
+        item.append(head);
+        if (node.subtitle) {
+          const subtitle = element("p", node.subtitle);
+          subtitle.className = "genui-item-subtitle";
+          item.append(subtitle);
+        }
+        for (const child of node.children) item.append(render(child, level + 1, disabled, form));
+        return item;
       }
       case "callout":
       case "emptyState":
@@ -201,6 +226,7 @@ export function mountGenUiWeb(
       }
       case "keyValue": {
         const list = element("dl");
+        list.className = "genui-kv";
         list.append(
           element("dt", node.label),
           element("dd", node.sensitive ? "[redacted]" : node.value),
@@ -312,10 +338,12 @@ export function mountGenUiWeb(
         const group = element("div");
         group.setAttribute("role", "group");
         group.setAttribute("aria-label", "Actions");
+        group.className = "genui-actions";
         for (const action of node.actions) {
           const button = dom.createElement("button");
           button.type = "button";
           button.textContent = action.label;
+          button.dataset["variant"] = action.variant ?? "secondary";
           button.setAttribute("aria-description", action.effect);
           register(
             button,
@@ -336,7 +364,7 @@ export function mountGenUiWeb(
   const root = element("div");
   root.className = "genui-view";
   const style = dom.createElement("style");
-  style.textContent = `.genui-view{color-scheme:light dark;color:CanvasText;background:Canvas;font:inherit;padding:1rem;box-sizing:border-box;overflow-wrap:anywhere}.genui-view *{box-sizing:border-box;min-width:0}.genui-view p{white-space:pre-wrap}.genui-stack,.genui-view form{display:grid;gap:.75rem}.genui-columns{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,16rem),1fr));gap:1rem}.genui-view label{display:grid;gap:.25rem}.genui-view input,.genui-view select{width:100%;font:inherit;color:CanvasText;background:Canvas;padding:.5rem;border:1px solid GrayText}.genui-view button{font:inherit;padding:.5rem .75rem;margin:.25rem;color:ButtonText;background:ButtonFace;border:1px solid GrayText}.genui-view :focus-visible{outline:3px solid Highlight;outline-offset:2px}.genui-badge{display:inline-block;border:1px solid GrayText;border-radius:.25rem;padding:.15rem .35rem}.genui-view [aria-invalid=true]{outline:2px solid MarkText}@media(prefers-reduced-motion:reduce){.genui-view *{animation:none!important;transition:none!important}}@media(forced-colors:active){.genui-view :focus-visible{outline-color:Highlight}}`;
+  style.textContent = `.genui-view{color-scheme:light dark;color:CanvasText;background:Canvas;font:inherit;line-height:1.45;padding:1rem;box-sizing:border-box;overflow-wrap:anywhere;--genui-muted:color-mix(in srgb,CanvasText 62%,Canvas);--genui-line:color-mix(in srgb,CanvasText 14%,Canvas)}.genui-view *{box-sizing:border-box;min-width:0}.genui-view :is(h1,h2,h3,h4,h5,h6){margin:0;font-size:1rem;line-height:1.3}.genui-view p{white-space:pre-wrap;margin:0}.genui-view section{display:grid;gap:.75rem}.genui-view section section>:is(h2,h3,h4,h5,h6):first-child{font-size:.75rem;font-weight:600;text-transform:uppercase;letter-spacing:.05em;color:var(--genui-muted)}.genui-stack,.genui-view form,.genui-view article{display:grid;gap:.75rem}.genui-columns{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,16rem),1fr));gap:1rem}.genui-view ul{list-style:none;margin:0;padding:0;display:grid}.genui-view li{padding:.75rem 0}.genui-view li:first-child{padding-top:0}.genui-view li:last-child{padding-bottom:0}.genui-view li+li{border-top:1px solid var(--genui-line)}.genui-view article.genui-item{gap:.4rem}.genui-item-head{display:flex;align-items:flex-start;justify-content:space-between;gap:.75rem}.genui-view .genui-item-title{font-size:.95rem;font-weight:600}.genui-item-subtitle{color:var(--genui-muted);font-size:.875rem}.genui-kv{display:grid;grid-template-columns:7.5rem 1fr;gap:1rem;margin:0;font-size:.875rem}.genui-kv dt{color:var(--genui-muted)}.genui-kv dd{margin:0}.genui-view label{display:grid;gap:.25rem;font-size:.875rem}.genui-view input,.genui-view select{width:100%;font:inherit;color:CanvasText;background:Canvas;padding:.45rem .6rem;border:1px solid var(--genui-line);border-radius:.4rem}.genui-actions{display:flex;flex-wrap:wrap;gap:.5rem;padding-top:.25rem}.genui-view button{font:inherit;font-size:.875rem;line-height:1.2;padding:.45rem .85rem;margin:0;border-radius:.45rem;color:CanvasText;background:Canvas;border:1px solid var(--genui-line);cursor:pointer}.genui-view button[data-variant=primary]{color:Canvas;background:CanvasText;border-color:CanvasText}.genui-view button[data-variant=destructive]{color:light-dark(#b42318,#fda29b)}.genui-view button:disabled{opacity:.45;cursor:default}.genui-view :focus-visible{outline:3px solid Highlight;outline-offset:2px}.genui-badge{display:inline-flex;align-items:center;white-space:nowrap;font-size:.75rem;font-weight:600;line-height:1;padding:.3rem .55rem;border-radius:999px;color:CanvasText;background:var(--genui-line)}.genui-badge[data-tone=info]{color:light-dark(#175cd3,#b2ddff);background:light-dark(#eff8ff,#102a56)}.genui-badge[data-tone=success]{color:light-dark(#067647,#a6f4c5);background:light-dark(#ecfdf3,#053321)}.genui-badge[data-tone=warning]{color:light-dark(#b54708,#fedf89);background:light-dark(#fffaeb,#4e1d09)}.genui-badge[data-tone=danger]{color:light-dark(#b42318,#fecdca);background:light-dark(#fef3f2,#55160c)}.genui-view [aria-invalid=true]{outline:2px solid MarkText}@media(prefers-reduced-motion:reduce){.genui-view *{animation:none!important;transition:none!important}}@media(forced-colors:active){.genui-view :focus-visible{outline-color:Highlight}.genui-badge{border:1px solid CanvasText}}`;
   root.append(style, render(document.root), status);
   container.replaceChildren(root);
   const view: GenUiWebView = {

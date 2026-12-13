@@ -85,9 +85,12 @@ Documents and nodes use version `1`. The parsed result is detached and deeply fr
 |---|---|
 | `stack`, `columns`, `section` | Ordered vertical sections; columns degrade to groups |
 | `text`, `callout`, `keyValue`, `list`, `badge` | Escaped content, labeled values and list items |
+| `item` | One record: title with optional status badge, subtitle, then its children |
 | `emptyState`, `errorState` | Useful empty/error messages |
 | `field`, `select` | Labeled values and numbered options |
 | `form`, `actions` | Labeled submit/numbered actions, effect descriptions and canonical targets |
+
+Badges (standalone or on an `item`) take an optional `tone`: `neutral`, `info`, `success`, `warning` or `danger`. Actions take an optional `variant`: `primary`, `secondary` (default) or `destructive`. Both only change appearance; the text fallback ignores them.
 
 Text/Markdown values marked `sensitive` are redacted. Sensitive selects also hide option labels. Terminal escapes, control characters and directional override/isolate characters are stripped. Markdown input is treated as text, not trusted Markdown/HTML. Plain text wraps by terminal columns without splitting Unicode graphemes, defaults to width 80, accepts widths 2–1000, and contains no ANSI. These pure functions return strings; they do not print, alter action JSON, dispatch actions, or automatically integrate with CLI/MCP/Pi output.
 

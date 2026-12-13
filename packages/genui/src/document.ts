@@ -14,6 +14,8 @@ export interface GenUiActionControl {
   readonly label: string;
   readonly effect: string;
   readonly event: GenUiActionEvent;
+  /** Visual weight only. `destructive` marks actions that remove or cancel something. */
+  readonly variant?: "primary" | "secondary" | "destructive" | undefined;
   readonly disabled?: boolean | undefined;
   readonly pending?: boolean | undefined;
 }
@@ -37,8 +39,21 @@ export type GenUiNode =
       readonly text: string;
     })
   | (GenUiNodeVersion & {
-      readonly type: "badge" | "emptyState" | "errorState";
+      readonly type: "badge";
       readonly text: string;
+      readonly tone?: GenUiTone | undefined;
+    })
+  | (GenUiNodeVersion & {
+      readonly type: "emptyState" | "errorState";
+      readonly text: string;
+    })
+  | (GenUiNodeVersion & {
+      /** One record: a title line with an optional status badge, a subtitle, then its children. */
+      readonly type: "item";
+      readonly title: string;
+      readonly subtitle?: string | undefined;
+      readonly badge?: { readonly text: string; readonly tone?: GenUiTone | undefined } | undefined;
+      readonly children: readonly GenUiNode[];
     })
   | (GenUiNodeVersion & {
       readonly type: "keyValue";
@@ -88,6 +103,9 @@ export type GenUiNode =
     })
   | (GenUiNodeVersion & { readonly type: "list"; readonly items: readonly GenUiNode[] });
 
+/** Semantic colour for a badge. Renderers map it to their own palette. */
+export type GenUiTone = "neutral" | "info" | "success" | "warning" | "danger";
+
 export interface GenUiDocument {
   readonly version: 1;
   readonly root: GenUiNode;
@@ -95,11 +113,13 @@ export interface GenUiDocument {
 
 const nodeId = z.string().regex(/^[a-z][a-z0-9-]{0,62}$/);
 const label = z.string().trim().min(1);
+const toneSchema = z.enum(["neutral", "info", "success", "warning", "danger"]);
 const actionControlSchema = z.strictObject({
   id: nodeId,
   label,
   effect: label,
   event: invokeEventSchema,
+  variant: z.enum(["primary", "secondary", "destructive"]).optional(),
   disabled: z.boolean().optional(),
   pending: z.boolean().optional(),
 });
@@ -127,7 +147,20 @@ const nodeSchema: z.ZodType<GenUiNode> = z.lazy(() =>
       tone: z.enum(["info", "warning", "success"]),
       text: z.string(),
     }),
-    z.strictObject({ version: z.literal(1), type: z.literal("badge"), text: z.string() }),
+    z.strictObject({
+      version: z.literal(1),
+      type: z.literal("badge"),
+      text: z.string(),
+      tone: toneSchema.optional(),
+    }),
+    z.strictObject({
+      version: z.literal(1),
+      type: z.literal("item"),
+      title: z.string(),
+      subtitle: z.string().optional(),
+      badge: z.strictObject({ text: z.string(), tone: toneSchema.optional() }).optional(),
+      children: z.array(nodeSchema),
+    }),
     z.strictObject({ version: z.literal(1), type: z.literal("emptyState"), text: z.string() }),
     z.strictObject({ version: z.literal(1), type: z.literal("errorState"), text: z.string() }),
     z.strictObject({

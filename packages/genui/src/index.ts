@@ -14,6 +14,7 @@ export {
   GENUI_DOCUMENT_HARD_LIMITS,
   type GenUiDocument,
   type GenUiNode,
+  type GenUiTone,
   type GenUiDocumentLimits,
   type GenUiEventSchema,
   type GenUiChangeEvent,

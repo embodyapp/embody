@@ -49,6 +49,14 @@ function renderNode(node: GenUiNode, markdown: boolean, inheritedDisabled = fals
       return `${node.tone[0]!.toUpperCase()}${node.tone.slice(1)}: ${safeText(node.text, markdown)}`;
     case "badge":
       return `[${safeText(node.text, markdown)}]`;
+    case "item": {
+      const head = `${markdown ? "**" : ""}${safeText(node.title, markdown)}${markdown ? "**" : ""}${node.badge ? ` [${safeText(node.badge.text, markdown)}]` : ""}`;
+      return [
+        head,
+        ...(node.subtitle ? [safeText(node.subtitle, markdown)] : []),
+        ...node.children.map((child) => renderNode(child, markdown, disabled)),
+      ].join("\n");
+    }
     case "emptyState":
       return safeText(node.text, markdown);
     case "errorState":

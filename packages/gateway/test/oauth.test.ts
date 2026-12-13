@@ -599,6 +599,17 @@ describe("P15-07 signed-in members", () => {
   });
 });
 
+/** Principal metadata from the gateway-signed token on the n-th dispatch to an app. */
+const forwardedMetadata = (dispatch: Setup["dispatch"], call = 0) => {
+  const init = dispatch.mock.calls[call]![1]!;
+  const bearer = new Headers(init.headers).get("x-gateway-auth")!.replace(/^Bearer /, "");
+  return (
+    JSON.parse(Buffer.from(bearer.split(".")[1]!, "base64url").toString()) as {
+      metadata?: Record<string, unknown>;
+    }
+  ).metadata;
+};
+
 describe("P15-07 workspace keys keep working", () => {
   it("a workspace key works with OAuth configured and triggers no OAuth network call", async () => {
     const f = await setup();
@@ -609,6 +620,19 @@ describe("P15-07 workspace keys keep working", () => {
     const result = await client.callTool({ name: PING_TOOL, arguments: {} });
     expect(result.isError).not.toBe(true);
     expect(f.issuer.fetch).not.toHaveBeenCalled();
+  });
+
+  it("MCP calls forward the workspace key's credential id; OAuth calls carry none", async () => {
+    const f = await setup();
+    const keyed = await f.mcpClient(f.key.token);
+    await keyed.callTool({ name: PING_TOOL, arguments: {} });
+    expect(forwardedMetadata(f.dispatch)?.["credentialId"]).toBe(f.key.credential.id);
+    const g = await setup();
+    await g.linked();
+    const signedIn = await g.mcpClient(await g.issuer.token({ workspace: g.workspace }));
+    await signedIn.callTool({ name: PING_TOOL, arguments: {} });
+    expect(g.dispatch).toHaveBeenCalledTimes(1);
+    expect(forwardedMetadata(g.dispatch)?.["credentialId"]).toBeUndefined();
   });
 
   it("a workspace key still works on source routes with OAuth configured", async () => {
@@ -634,6 +658,7 @@ describe("P15-07 configuration", () => {
       putApp: (value, expected) => memory.putApp(value, expected),
       putCredential: (value, expected) => memory.putCredential(value, expected),
       credential: (w, hash) => memory.credential(w, hash),
+      listCredentials: (w) => memory.listCredentials(w),
       admit: (record) => memory.admit(record),
       complete: (record) => memory.complete(record),
       close: () => memory.close(),

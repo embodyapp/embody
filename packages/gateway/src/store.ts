@@ -1,5 +1,5 @@
 import { randomBytes, createHash } from "node:crypto";
-import { Pool, type PoolClient } from "pg";
+import { Pool, type PoolClient, type PoolConfig } from "pg";
 import {
   BadRequestError,
   ConflictError,
@@ -177,6 +177,8 @@ export interface GatewayStore extends DispatchAdmission {
     expectedRevision: number | null,
   ): Promise<WorkspaceCredential>;
   credential(workspaceId: string, hash: string): Promise<WorkspaceCredential | null>;
+  /** All credential records of a workspace, including revoked ones, ordered by id. */
+  listCredentials(workspaceId: string): Promise<WorkspaceCredential[]>;
   close(): Promise<void>;
 }
 export function credentialHash(token: string): string {
@@ -492,6 +494,13 @@ export class MemoryGatewayStore
       [...this.credentials.values()].find(
         (c) => c.workspaceId === workspaceId && c.hash === hash,
       ) ?? null,
+    );
+  }
+  public async listCredentials(workspaceId: string): Promise<WorkspaceCredential[]> {
+    return clone(
+      [...this.credentials.values()]
+        .filter((c) => c.workspaceId === workspaceId)
+        .sort((a, b) => a.id.localeCompare(b.id)),
     );
   }
   public async putMember(input: MemberWrite, expected: number | null): Promise<WorkspaceMember> {
@@ -1051,16 +1060,17 @@ export class PostgresGatewayStore
 {
   private readonly pool: Pool;
   private closing?: Promise<void>;
+  /** Accepts a URL, or a pool config for TLS/CA and startup options such as search_path. */
   public constructor(
-    connectionString: string,
+    connection: string | PoolConfig,
     private readonly policy: GatewayRegistryOptions = defaultPolicy,
   ) {
     this.pool = new Pool({
-      connectionString,
       max: 5,
       connectionTimeoutMillis: 5000,
       query_timeout: 5000,
       statement_timeout: 5000,
+      ...(typeof connection === "string" ? { connectionString: connection } : connection),
     });
     // pg emits connection errors on checked-out clients as well as its idle pool.
     // Query promises still reject; prevent an uncaught EventEmitter error from
@@ -1078,12 +1088,25 @@ export class PostgresGatewayStore
     const client = await this.pool.connect();
     try {
       await client.query("BEGIN");
-      const authority = await client.query<{ allowed: boolean }>(
-        "SELECT has_schema_privilege(current_user,'public','CREATE') AS allowed",
+      // Tables are created in the first schema on the role's search_path (public by default,
+      // or a dedicated platform schema set through the pool config), so check authority there.
+      const authority = await client.query<{ schema: string | null; allowed: boolean }>(
+        "SELECT current_schema() AS schema, current_schema() IS NOT NULL AND current_schema() NOT LIKE 'pg\\_%' AND current_schema() <> 'information_schema' AND has_schema_privilege(current_user,current_schema(),'CREATE') AS allowed",
       );
       if (!authority.rows[0]?.allowed)
         throw new Error("Platform migrations require maintenance authority");
       await client.query("SELECT pg_advisory_xact_lock(6240401)");
+      // Never create a second, empty set of platform tables that shadows or is shadowed by
+      // an existing set elsewhere on the search_path (for example a new "$user" schema in
+      // front of public): queries would silently switch to the other set.
+      const shadowed = await client.query<{ schema: string }>(
+        `SELECT DISTINCT n.nspname AS schema FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
+          WHERE c.relname='embody_platform_workspaces' AND n.nspname=ANY(current_schemas(false)) AND n.nspname<>current_schema()`,
+      );
+      if (shadowed.rows.length > 0)
+        throw new Error(
+          `Platform tables already exist in schema ${shadowed.rows.map((row) => row.schema).join(", ")} on the search_path; refusing to migrate into ${authority.rows[0]?.schema}`,
+        );
       await client.query(`CREATE TABLE IF NOT EXISTS embody_platform_workspaces (id text PRIMARY KEY, revision bigint NOT NULL CHECK (revision > 0));
         CREATE TABLE IF NOT EXISTS embody_platform_apps (workspace_id text NOT NULL REFERENCES embody_platform_workspaces(id), id text NOT NULL, name text NOT NULL, document jsonb NOT NULL, PRIMARY KEY(workspace_id,id), UNIQUE(workspace_id,name));
         CREATE TABLE IF NOT EXISTS embody_platform_credentials (workspace_id text NOT NULL REFERENCES embody_platform_workspaces(id), id text NOT NULL, hash text NOT NULL, document jsonb NOT NULL, PRIMARY KEY(workspace_id,id), UNIQUE(workspace_id,hash));
@@ -1260,6 +1283,15 @@ export class PostgresGatewayStore
       ).rows[0]?.document ?? null
     );
   }
+  public async listCredentials(workspaceId: string): Promise<WorkspaceCredential[]> {
+    return (
+      await this.pool.query<{ document: WorkspaceCredential }>(
+        "SELECT document FROM embody_platform_credentials WHERE workspace_id=$1 ORDER BY id",
+        [workspaceId],
+      )
+    ).rows.map((row) => row.document);
+  }
+
   public async putMember(input: MemberWrite, expected: number | null): Promise<WorkspaceMember> {
     const value = validateMember(input);
     return this.write<MemberWrite, WorkspaceMember>("members", value, expected, (prior) => {
