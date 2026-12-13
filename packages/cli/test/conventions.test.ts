@@ -390,3 +390,33 @@ it("the CLI loads optional tooling on demand, so its other commands start withou
   for (const lazy of ["@embody/testing", "@embody/gateway", "typescript", "esbuild"])
     expect(imported).not.toContain(lazy);
 });
+
+it("startLocalGateway overrides an app's port and database without touching its own", async () => {
+  const root = await fixture();
+  const declared = await freePort();
+  await writeApp(join(root, "apps", "notes"), "notes", { config: `, port: ${declared}` });
+  const [gatewayPort, port] = [await freePort(), await freePort()];
+  const database = join(root, "override.sqlite");
+  const script = join(root, "start.mjs");
+  await writeFile(
+    script,
+    `import { startLocalGateway } from ${JSON.stringify(join(packageRoot, "dist", "index.js"))};\n` +
+      `const gateway = await startLocalGateway({ configs: [${JSON.stringify(join(root, "apps", "notes", "embody.config.ts"))}], gatewayPort: ${gatewayPort}, overrides: { notes: { port: ${port}, sqlitePath: ${JSON.stringify(database)} } } });\n` +
+      `console.log(JSON.stringify(gateway.apps));\nawait gateway.stop();\n`,
+  );
+  const child = spawn(process.execPath, [script], { cwd: root });
+  let output = "";
+  child.stdout.on("data", (chunk) => (output += String(chunk)));
+  child.stderr.on("data", (chunk) => (output += String(chunk)));
+  const [code] = (await once(child, "exit")) as [number];
+  expect(code, output).toBe(0);
+  expect(JSON.parse(output.trim().split("\n").at(-1)!)).toEqual([
+    expect.objectContaining({
+      appId: "notes",
+      url: `http://127.0.0.1:${port}`,
+      sqlitePath: database,
+    }),
+  ]);
+  expect((await stat(database)).isFile()).toBe(true);
+  await expect(stat(join(root, "apps", "notes", ".embody", "dev.sqlite"))).rejects.toThrow();
+});
