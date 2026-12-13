@@ -1,6 +1,6 @@
 # Plan: one source for all gateway code (embody repo)
 
-Status: approved by the owner 2026-12-12 (all decisions taken). Branch `docs/gateway-consolidation`.
+Status: completed 2026-12-13 (Phases 0–5 done; live gateway runs an `embody` `main` image). Branch `docs/gateway-consolidation`.
 
 This repo is public. This plan names no real cloud identifiers (project, service names, URLs, workspace IDs), and neither should the work it describes. See "Keeping deployment identifiers private".
 

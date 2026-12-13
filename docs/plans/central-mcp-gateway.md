@@ -6,6 +6,8 @@
 
 **Implementation plan:** [Phase 15](../implementation-plan/15-central-mcp-gateway.md) holds the work items, interfaces and tests. This document holds the model and the reasoning.
 
+**Single source of gateway code:** All gateway code lives in this repository — the library in [`packages/gateway`](../../packages/gateway/README.md) and the single deployable service (plus generic Cloud Run deploy profile) in [`apps/gateway`](../../apps/gateway/README.md). See [the gateway consolidation plan](./gateway-consolidation.md).
+
 **Hosting plan:** Embody Cloud hosting on Cloud Run ([hosting plan](../hosting/PLAN.md), ADR 0007 and ADR 0008 on the `docs/cloud-run-hosting-plan` branch) owns everything provider-specific. This plan owns the framework and gateway code both rely on. [§8](#8-relationship-to-the-hosting-plan) lists who owns what.
 
 **Related:** [ADR 0001](../adr/0001-phase-1-stack-and-package-boundaries.md), [ADR 0003](../adr/0003-durable-workflows.md), [ADR 0004](../adr/0004-cross-app-event-delivery.md), [ADR 0005](../adr/0005-generative-ui-presentation.md), [Phase 8](../implementation-plan/08-mcp-and-cli.md), [Spec 04](../specs/04-pluggable-auth-identity.md), [Spec 05](../specs/05-client-surfaces-cli-mcp.md).
