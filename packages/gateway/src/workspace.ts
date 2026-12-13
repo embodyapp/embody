@@ -249,7 +249,12 @@ export function createWorkspaceGateway(options: WorkspaceGatewayOptions) {
       const snapshot = await options.store.snapshot(workspaceId);
       if (!snapshot) throw new UnauthenticatedError();
       const apps = visibleApps(snapshot.apps, credential.grants, workspaceId);
-      return { credential, principal: credential.principal, apps, catalog: snapshot.apps };
+      // Apps receive the verified credential id so control-plane actions can check its grants.
+      const principal: Principal = {
+        ...credential.principal,
+        metadata: { ...credential.principal.metadata, credentialId: credential.id },
+      };
+      return { credential, principal, apps, catalog: snapshot.apps };
     };
     void authenticate().then(
       (value) => context.run(value, done),

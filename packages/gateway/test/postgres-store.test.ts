@@ -748,6 +748,66 @@ describe.skipIf(!url)("platform PostgreSQL (mandatory in test:mvp)", () => {
       await pool.end();
     }
   });
+  it("migrates into the pool config's schema, lists credentials there, and never shadows another set", async () => {
+    const migration = process.env["EMBODY_PLATFORM_MIGRATION_URL"]!;
+    const schema = `test_platform_${randomUUID().replaceAll("-", "").slice(0, 12)}`;
+    const shadow = `${schema}_shadow`;
+    const tablesIn = async (name: string) =>
+      (
+        await admin.query<{ n: number }>(
+          "SELECT count(*)::int AS n FROM pg_tables WHERE schemaname=$1 AND tablename LIKE 'embody_platform_%'",
+          [name],
+        )
+      ).rows[0]!.n;
+    const admin = new Pool({ connectionString: migration });
+    const stores: PostgresGatewayStore[] = [];
+    const scopedStore = (searchPath: string) => {
+      const store = new PostgresGatewayStore({
+        connectionString: migration,
+        options: `-c search_path=${searchPath}`,
+      });
+      stores.push(store);
+      return store;
+    };
+    try {
+      await admin.query(`CREATE SCHEMA ${schema}`);
+      await admin.query(`CREATE SCHEMA ${shadow}`);
+      const scoped = scopedStore(schema);
+      await scoped.migrate();
+      await scoped.migrate();
+      expect(await tablesIn(schema)).toBe(10);
+      const workspace = `ws_${randomUUID().replaceAll("-", "")}`;
+      await scoped.createWorkspace(workspace);
+      const issued = newCredential(credentialInput(workspace));
+      await scoped.putCredential(issued.credential, null);
+      expect((await scoped.listCredentials(workspace)).map((c) => c.id)).toEqual([
+        issued.credential.id,
+      ]);
+      expect(
+        (
+          await admin.query(
+            `SELECT 1 FROM ${schema}.embody_platform_credentials WHERE workspace_id=$1`,
+            [workspace],
+          )
+        ).rowCount,
+      ).toBe(1);
+      // A new, empty schema in front of an existing set would hide it from every query.
+      await expect(scopedStore(`${shadow},${schema}`).migrate()).rejects.toThrow(
+        `Platform tables already exist in schema ${schema}`,
+      );
+      // The common case: a new schema such as "$user" in front of the existing public set.
+      await expect(scopedStore(`${shadow},public`).migrate()).rejects.toThrow(
+        "Platform tables already exist in schema public",
+      );
+      expect(await tablesIn(shadow)).toBe(0);
+      await expect(scopedStore("pg_catalog").migrate()).rejects.toThrow("maintenance authority");
+    } finally {
+      await Promise.all(stores.map((store) => store.close()));
+      await admin.query(`DROP SCHEMA IF EXISTS ${shadow} CASCADE`);
+      await admin.query(`DROP SCHEMA IF EXISTS ${schema} CASCADE`);
+      await admin.end();
+    }
+  });
   it("P15-07 members table: runtime has DML only, subject unique only once linked", async () => {
     const pool = new Pool({ connectionString: url });
     try {

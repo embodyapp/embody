@@ -1072,6 +1072,54 @@ export function storeConformance(
       expect((await list(`/w/${workspace}/mcp/kanban`)).body).toContain('"tools":[]');
       expect(fetcher).not.toHaveBeenCalled();
     });
+    it("lists only the workspace's credentials, revoked included, without other workspaces", async () => {
+      const other = `ws_${randomUUID().replaceAll("-", "")}`;
+      await store.createWorkspace(other);
+      const first = await store.putCredential(
+        newCredential(credentialInput(workspace)).credential,
+        null,
+      );
+      const second = await store.putCredential(
+        newCredential(credentialInput(workspace)).credential,
+        null,
+      );
+      await store.putCredential(newCredential(credentialInput(other)).credential, null);
+      await store.putCredential({ ...second, revoked: true }, second.revision);
+      const listed = await store.listCredentials(workspace);
+      expect(listed.map((c) => c.id).sort()).toEqual([first.id, second.id].sort());
+      expect(listed.find((c) => c.id === second.id)?.revoked).toBe(true);
+      expect(await store.listCredentials(`ws_${randomUUID().replaceAll("-", "")}`)).toEqual([]);
+    });
+    it("forwards the verified credential id to apps, not anything the client or record claims", async () => {
+      await store.putApp(appRecord(workspace), null);
+      const input = credentialInput(workspace);
+      const issued = newCredential({
+        ...input,
+        principal: { ...input.principal, metadata: { credentialId: "forged", team: "ops" } },
+      });
+      const credential = await store.putCredential(issued.credential, null);
+      const token = issued.token;
+      const { server, fetcher } = gateway();
+      const response = await server.inject({
+        method: "POST",
+        url: `/w/${workspace}/api/execute/kanban/kanban.ping`,
+        headers: { ...headers(token), "x-embody-credential-id": "forged" },
+        payload: {},
+      });
+      expect(response.statusCode).toBe(200);
+      const init = fetcher.mock.calls[0]![1]!;
+      const bearer = new Headers(init.headers).get("x-gateway-auth")!.replace(/^Bearer /, "");
+      const claims = JSON.parse(Buffer.from(bearer.split(".")[1]!, "base64url").toString()) as {
+        metadata?: { credentialId?: string; team?: string };
+      };
+      expect(claims.metadata?.credentialId).toBe(credential.id);
+      expect(claims.metadata?.team).toBe("ops");
+      // The stored record is untouched; the id is added per request only.
+      expect((await store.credential(workspace, credential.hash))?.principal.metadata).toEqual({
+        credentialId: "forged",
+        team: "ops",
+      });
+    });
     it("unprefixed hosted routes and heartbeat registration are not usable", async () => {
       const issued = await provision();
       const { server } = gateway();

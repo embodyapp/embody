@@ -625,3 +625,86 @@ it("renders all fourteen nodes accessibly in narrow dark reduced-motion mode wit
     true,
   );
 });
+
+it("renders record items with toned badges and action variants accessibly", async () => {
+  await page.setViewportSize({ width: 320, height: 640 });
+  await page.evaluate(() => {
+    const { mountGenUiWeb } = (window as unknown as { renderer: typeof WebRenderer }).renderer;
+    const invoke = {
+      intent: "invoke",
+      target: "bookings.read",
+      schema: { type: "object", additionalProperties: false, properties: {}, required: [] },
+    };
+    mountGenUiWeb(
+      document.getElementById("view")!,
+      {
+        version: 1,
+        root: {
+          version: 1,
+          type: "section",
+          title: "Bookings",
+          children: [
+            {
+              version: 1,
+              type: "item",
+              title: "Booking one",
+              subtitle: "30 minute meeting",
+              badge: { text: "Scheduled", tone: "info" },
+              children: [
+                { version: 1, type: "badge", text: "Plain" },
+                {
+                  version: 1,
+                  type: "actions",
+                  actions: [
+                    {
+                      id: "a",
+                      label: "Open",
+                      effect: "Open it",
+                      event: invoke,
+                      variant: "primary",
+                    },
+                    {
+                      id: "b",
+                      label: "Cancel",
+                      effect: "Cancel it",
+                      event: invoke,
+                      variant: "destructive",
+                    },
+                    { id: "c", label: "Later", effect: "Later", event: invoke },
+                  ],
+                },
+              ],
+            },
+          ],
+        },
+      },
+      { callableTargets: ["bookings.read"], onEvent: () => ({ status: "confirmed" }) },
+    );
+  });
+  const item = page.getByRole("article", { name: "Booking one" });
+  expect(await item.getByRole("heading", { name: "Booking one", level: 2 }).count()).toBe(1);
+  expect(await item.locator(".genui-item-subtitle").textContent()).toBe("30 minute meeting");
+  expect(
+    await item
+      .locator(".genui-badge")
+      .evaluateAll((nodes) =>
+        nodes.map((node) => [node.textContent, (node as HTMLElement).dataset["tone"]]),
+      ),
+  ).toEqual([
+    ["Scheduled", "info"],
+    ["Plain", "neutral"],
+  ]);
+  expect(
+    await item
+      .getByRole("button")
+      .evaluateAll((nodes) => nodes.map((node) => (node as HTMLElement).dataset["variant"])),
+  ).toEqual(["primary", "destructive", "secondary"]);
+  expect(
+    (await new AxeBuilder({ page }).analyze()).violations.filter(
+      (violation) => violation.impact === "serious" || violation.impact === "critical",
+    ),
+  ).toEqual([]);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(
+    true,
+  );
+});
