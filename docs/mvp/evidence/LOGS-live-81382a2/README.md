@@ -20,4 +20,4 @@
 - Scale to zero was not measured in this run. By design the logs work adds no background work: lines are written during requests and Cloud Logging is read only when someone runs `embody logs`. M17 owns the measured zero-instance proof.
 - The app error traced here is an application error (`NOT_FOUND`). A database fault's SQLSTATE (`dbCode`) is proven locally (`packages/cli/test/logs.test.ts`), not on Cloud SQL.
 
-**Reviewer decision:** pending (independent review).
+**Reviewer decision:** reviewed on PR #60; sub-ms cursor bound (`33b6fcc`) and same-millisecond burst `nextPageToken` paging (`3f38009`) fixed with regression tests (live run `9f73cb` stands; scale-to-zero tracked in M17).
