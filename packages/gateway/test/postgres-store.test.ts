@@ -616,7 +616,7 @@ describe.skipIf(!url)("platform PostgreSQL (mandatory in test:mvp)", () => {
       await store.close();
     }
   });
-  it("hosted gateway bootstrap starts from durable data without reference secrets or migrations", async () => {
+  it("MVP platform gateway (mvp profile) bootstrap starts from durable data without reference secrets or migrations", async () => {
     const store = new PostgresGatewayStore(url!);
     const workspace = `ws_${randomUUID().replaceAll("-", "")}`;
     const issued = newCredential(credentialInput(workspace));
@@ -630,7 +630,7 @@ describe.skipIf(!url)("platform PostgreSQL (mandatory in test:mvp)", () => {
       {
         env: {
           ...process.env,
-          GATEWAY_PROFILE: "hosted",
+          GATEWAY_PROFILE: "mvp",
           GATEWAY_PLATFORM_DATABASE_URL: url!,
           GATEWAY_SERVICE_ACCOUNT_EMAIL: "gateway@fixture-project.iam.gserviceaccount.com",
           GATEWAY_JWT_ISSUER: "test",
