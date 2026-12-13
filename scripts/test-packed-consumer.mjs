@@ -1,5 +1,5 @@
 import { execFileSync, spawn } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { isAbsolute, join, resolve } from "node:path";
 import { once } from "node:events";
@@ -17,7 +17,9 @@ const packages = JSON.parse(
 ).filter(
   (entry) =>
     entry.path?.includes("/packages/") &&
-    (entry.name?.startsWith("@embody/") || entry.name === "create-embody-app"),
+    (entry.name?.startsWith("@embody/") ||
+      entry.name === "create-embody-app" ||
+      entry.name === "embody"),
 );
 const durable = process.env.EMBODY_PACKED_PROFILE === "durable";
 const requestOnly = process.env.EMBODY_PACKED_PROFILE === "request-only" || durable;
@@ -88,8 +90,10 @@ try {
     "@embody/mcp",
     "@embody/host",
     "@embody/gateway",
-    "@embody/cli",
     "@embody/testing",
+    "@embody/plugins",
+    "@embody/cli",
+    "embody",
     "create-embody-app",
   ];
   for (const name of installOrder) {
@@ -132,9 +136,15 @@ try {
   );
   run("npm", ["run", "typecheck"], { cwd: app });
   run("npm", ["test"], { cwd: app });
-  run("npm", ["run", "build"], { cwd: app });
+  // The reference starter has no build step or entry file: `embody start` runs its TypeScript.
+  if (requestOnly) run("npm", ["run", "build"], { cwd: app });
+  else if (existsSync(join(app, "src", "index.ts")))
+    throw new Error("The reference starter must not have src/index.ts");
 
-  const child = spawn(process.execPath, ["dist/src/index.js"], {
+  const entry = requestOnly
+    ? ["dist/src/index.js"]
+    : [join(app, "node_modules", "embody", "bin", "embody.js"), "start"];
+  const child = spawn(process.execPath, entry, {
     cwd: app,
     env: {
       ...process.env,
