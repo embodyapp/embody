@@ -5,7 +5,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { definePlugin, z } from "@embody/core";
-import { defineApp, type AppDefinition } from "@embody/host";
+import { defineApp, resolveAppDefinition, type AppDefinition } from "@embody/host";
 import { startAppServer } from "@embody/host/app-server";
 import { appKeyBytes, newCredential, type GatewayStore } from "@embody/gateway";
 import { SqliteStorage } from "@embody/storage";
@@ -101,12 +101,13 @@ export async function appService(
   definition: AppDefinition,
   gatewayKey: Uint8Array,
 ) {
-  const storage = await sqliteStorage(cleanup, definition.appId);
+  const { appId } = resolveAppDefinition(definition);
+  const storage = await sqliteStorage(cleanup, appId);
   const server = await startAppServer({
     definition,
     storage,
     issuer: TEST_ISSUER,
-    key: appKeyBytes(gatewayKey, definition.appId),
+    key: appKeyBytes(gatewayKey, appId),
     port: 0,
   });
   cleanup.push(() => server.stop());

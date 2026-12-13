@@ -12,6 +12,8 @@ import {
   type StorageTransaction,
 } from "@embody/storage";
 import { createHost, type AppDefinition } from "./index.js";
+import { resolveAppDefinition } from "./conventions.js";
+import { withDeclaredViews } from "@embody/genui";
 import { compileHostPresentation } from "./presentation.js";
 
 /** The route a deployer reads a running app's registration from (gateway-signed, see below). */
@@ -98,7 +100,12 @@ export interface AppServer {
  * - `GET /embody/manifest` returns the registration the gateway should hold for this build
  *   (gateway-signed token with audience `<app>#manifest`), so a deployer registers exactly what runs.
  */
-export async function startAppServer(options: AppServerOptions): Promise<AppServer> {
+export async function startAppServer(input: AppServerOptions): Promise<AppServer> {
+  // The same conventions as createAppHost: package.json defaults, then declared views.
+  const options = {
+    ...input,
+    definition: withDeclaredViews(resolveAppDefinition(input.definition)),
+  };
   const storage = queueTransactions(options.storage);
   const kernel = new Kernel({ plugins: options.definition.plugins, storage });
   await kernel.boot();
