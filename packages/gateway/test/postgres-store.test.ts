@@ -616,7 +616,7 @@ describe.skipIf(!url)("platform PostgreSQL (mandatory in test:mvp)", () => {
       await store.close();
     }
   });
-  it("hosted gateway bootstrap starts from durable data without reference secrets or migrations", async () => {
+  it("MVP platform gateway (mvp profile) bootstrap starts from durable data without reference secrets or migrations", async () => {
     const store = new PostgresGatewayStore(url!);
     const workspace = `ws_${randomUUID().replaceAll("-", "")}`;
     const issued = newCredential(credentialInput(workspace));
@@ -630,7 +630,7 @@ describe.skipIf(!url)("platform PostgreSQL (mandatory in test:mvp)", () => {
       {
         env: {
           ...process.env,
-          GATEWAY_PROFILE: "hosted",
+          GATEWAY_PROFILE: "mvp",
           GATEWAY_PLATFORM_DATABASE_URL: url!,
           GATEWAY_SERVICE_ACCOUNT_EMAIL: "gateway@fixture-project.iam.gserviceaccount.com",
           GATEWAY_JWT_ISSUER: "test",
@@ -646,11 +646,11 @@ describe.skipIf(!url)("platform PostgreSQL (mandatory in test:mvp)", () => {
     const exited = once(child, "exit");
     try {
       const address = await new Promise<string>((resolve, reject) => {
-        const timer = setTimeout(() => reject(new Error("Hosted gateway bootstrap timeout")), 5000);
+        const timer = setTimeout(() => reject(new Error("MVP gateway bootstrap timeout")), 5000);
         let output = "";
         child.stdout.on("data", (chunk) => {
           output += String(chunk);
-          const match = /Gateway listening at (http:\/\/[^\s]+) \(hosted\)/.exec(output);
+          const match = /Gateway listening at (http:\/\/[^\s]+) \(mvp\)/.exec(output);
           if (match?.[1]) {
             clearTimeout(timer);
             resolve(match[1]);
@@ -662,7 +662,7 @@ describe.skipIf(!url)("platform PostgreSQL (mandatory in test:mvp)", () => {
         });
         child.once("exit", () => {
           clearTimeout(timer);
-          reject(new Error("Hosted gateway exited before readiness"));
+          reject(new Error("MVP gateway exited before readiness"));
         });
       });
       expect(await (await fetch(new URL("/health", address))).json()).toEqual({ live: true });
