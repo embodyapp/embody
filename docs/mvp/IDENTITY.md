@@ -21,7 +21,7 @@ claims; a custom mapper is responsible for authorizing its own upstream contract
 
 ## Implemented configuration
 
-Hosted gateway (`GATEWAY_PROFILE=hosted`):
+MVP platform gateway (`GATEWAY_PROFILE=mvp`; it was `hosted` until the hosted workspace gateway service took that name, see [apps/gateway](../../apps/gateway/README.md)):
 
 - `GATEWAY_PLATFORM_DATABASE_URL`: platform runtime role, not migrator/bootstrap.
 - `GATEWAY_SERVICE_ACCOUNT_EMAIL`: exact provisioned gateway workload service account.

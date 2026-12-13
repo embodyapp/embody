@@ -2,19 +2,37 @@
   "name": "@embody/app-gateway",
   "private": true,
   "version": "1.0.0",
+  "description": "The deployable Embody gateway service: the hosted workspace gateway and the reference/e2e gateway.",
+  "license": "Elastic-2.0",
   "type": "module",
+  "exports": {
+    "./service": {
+      "types": "./dist/src/service.d.ts",
+      "import": "./dist/src/service.js"
+    }
+  },
   "scripts": {
     "build": "tsc -p tsconfig.build.json",
     "clean": "rm -rf dist tsconfig.tsbuildinfo",
     "start": "node dist/src/index.js",
+    "migrate": "node dist/src/migrate.js",
+    "test": "vitest run --exclude 'test/**/*.postgres.test.ts'",
+    "test:postgres": "vitest run --no-file-parallelism --test-timeout=60000 test/hosted.postgres.test.ts test/platform-upgrade.postgres.test.ts",
     "typecheck": "tsc -p tsconfig.json --noEmit"
   },
   "dependencies": {
+    "@embody/auth": "workspace:*",
     "@embody/core": "workspace:*",
     "@embody/gateway": "workspace:*",
-    "fastify": "^5.12.7"
+    "@embody/host": "workspace:*",
+    "@embody/storage": "workspace:*",
+    "@modelcontextprotocol/sdk": "1.32.1",
+    "@types/pg": "^8.23.1",
+    "fastify": "^5.12.7",
+    "pg": "^8.23.0"
   },
   "devDependencies": {
-    "@types/node": "^22.20.1"
+    "@types/node": "^22.20.1",
+    "vitest": "^4.1.11"
   }
 }
