@@ -367,3 +367,21 @@ it("embody check counts non-declarative lines, flags duplicate hooks and enforce
   expect(await over.exit()).toBe(1);
   expect(over.output()).toContain("crm: 7 non-declarative lines (budget 5, OVER)");
 });
+
+it("the CLI loads optional tooling on demand, so its other commands start without it", async () => {
+  const { readdir } = await import("node:fs/promises");
+  const dist = join(packageRoot, "dist");
+  const imported = new Set<string>();
+  for (const file of (await readdir(dist)).filter((name) => name.endsWith(".js")))
+    for (const match of (await readFile(join(dist, file), "utf8")).matchAll(
+      /^import [^;]*? from "([^.][^"]*)";/gms,
+    ))
+      imported.add(
+        match[1]!
+          .split("/")
+          .slice(0, match[1]!.startsWith("@") ? 2 : 1)
+          .join("/"),
+      );
+  for (const lazy of ["@embody/testing", "@embody/gateway", "typescript", "esbuild"])
+    expect(imported).not.toContain(lazy);
+});

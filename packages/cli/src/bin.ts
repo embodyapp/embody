@@ -19,7 +19,6 @@ import { loadApp } from "./config.js";
 import { budgetOf, checkApp, formatCheck, type CheckReport } from "./check.js";
 import { workspaceApps } from "./workspace.js";
 import { compileManifest } from "@embody/core";
-import { runConformance } from "@embody/testing";
 
 const controller = new AbortController();
 process.once("SIGINT", () => controller.abort());
@@ -201,6 +200,8 @@ async function test(args: readonly string[]): Promise<number> {
   }
   try {
     const app = await loadApp(await locateConfig(rest[0]));
+    // Loaded only for this command, so the CLI's other commands never depend on it.
+    const { runConformance } = await import("@embody/testing");
     const report = await runConformance(app.plugins);
     for (const result of report.results)
       if (result.status !== "pass" || verbose)
