@@ -278,3 +278,28 @@ it("embody mcp-config prints stdio configs without credentials for each supporte
   expect(await runMcpConfig(["unknown-client"], io)).toBe(2);
   expect(stderr).toContain("claude-code|claude-desktop|codex|cursor|vscode");
 });
+
+it("embody build bundles custom views into hash-pinned HTML, and hosts refuse unbuilt ones", async () => {
+  const root = await fixture();
+  await writeApp(root, "viewer");
+  await writeFile(
+    join(root, "src", "board.mjs"),
+    'document.querySelector("main").textContent = "Board ready";\n',
+  );
+  await writeFile(
+    join(root, "embody.config.ts"),
+    `import { definePlugin, z } from "@embody/core";\nimport { defineApp } from "@embody/host";\nimport { bundledView } from "@embody/genui";\nimport plugin from "./src/plugin.js";\n\nexport default {\n  ...defineApp({ plugins: [plugin] }),\n  genui: {\n    views: { board: bundledView({ entry: new URL("./src/board.mjs", import.meta.url), version: "1.0.0", props: z.object({}), fallback: "text", title: "Board" }) },\n    actions: {},\n  },\n};\n`,
+  );
+  const unbuilt = run(["start"], root, { PORT: "0" });
+  await unbuilt.waitFor(/not bundled yet; run embody build/);
+  expect(await unbuilt.exit()).toBe(1);
+
+  const build = run(["build"], root);
+  expect(await build.exit()).toBe(0);
+  expect(build.output()).toContain("board");
+  const html = await readFile(join(root, "dist", "views", "src-board.html"), "utf8");
+  const script = /<script>([\s\S]*)<\/script>/.exec(html)![1]!;
+  const digest = (await import("node:crypto")).createHash("sha256").update(script).digest("base64");
+  expect(html).toContain(`script-src 'sha256-${digest}'`);
+  expect(script).toContain("Board ready");
+});

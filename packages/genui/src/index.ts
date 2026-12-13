@@ -22,6 +22,20 @@ export {
   type GenUiActionControl,
   type GenUiEventOptions,
 } from "./document.js";
+export { bundledView, UNBUILT_VIEW_MARKER, viewHtml, type ViewBundle } from "./bundled.js";
+export {
+  collection,
+  compileDeclaredViews,
+  documentViewPropsSchema,
+  documentViewResource,
+  VIEWS_PLUGIN_ID,
+  withDeclaredViews,
+  type CollectionView,
+  type DeclaredViews,
+  type DeclaredViewsApp,
+  type DocumentViewProps,
+  type GenUiTheme,
+} from "./views.js";
 export { renderGenUiMarkdown, renderGenUiText, type GenUiTextOptions } from "./text.js";
 
 import { createHash } from "node:crypto";

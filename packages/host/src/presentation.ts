@@ -3,6 +3,7 @@ import { stableStringify, type AppManifest, type EmbodyPlugin } from "@embody/co
 import {
   compileGenUiManifest,
   GENUI_MIME_TYPE,
+  UNBUILT_VIEW_MARKER,
   type GenUiDefinition,
   type GenUiResourceMetadata,
 } from "@embody/genui";
@@ -48,6 +49,10 @@ export function compileHostPresentation(
   const resources = new Map<string, HostedGenUiResource>();
   let bytes = 0;
   for (const [id, view] of Object.entries(app.genui?.views ?? {})) {
+    if (view.resource.text.includes(UNBUILT_VIEW_MARKER))
+      throw new Error(
+        `View ${id} is not bundled yet; run embody build (embody dev bundles it too)`,
+      );
     const uri = manifest.views![id]!.resourceUri;
     bytes +=
       Buffer.byteLength(view.resource.text) +

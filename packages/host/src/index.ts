@@ -29,7 +29,14 @@ import {
   type PlatformInvokerVerifier,
 } from "@embody/auth";
 import { PostgresStorage, SqliteStorage, type StorageConnection } from "@embody/storage";
-import { GENUI_MIME_TYPE, genUiResourceIntegrity, type GenUiDefinition } from "@embody/genui";
+import {
+  GENUI_MIME_TYPE,
+  genUiResourceIntegrity,
+  withDeclaredViews,
+  type CollectionView,
+  type GenUiDefinition,
+  type GenUiTheme,
+} from "@embody/genui";
 import { compileHostPresentation, type HostPresentation } from "./presentation.js";
 import { resolveAppDefinition } from "./conventions.js";
 
@@ -724,6 +731,14 @@ export interface AppDefinition {
    * Default `.embody/app.sqlite`. Ignored by the hosted profile, which needs PostgreSQL.
    */
   readonly sqlitePath?: string;
+  /**
+   * Declared views. Present (even `{}`), it adds a list and a detail view for every entity, and
+   * each `collection(...)` here becomes a view of its own; all are generated read actions under
+   * the `views` plugin, bound to the prebuilt document view.
+   */
+  readonly views?: Readonly<Record<string, CollectionView>>;
+  /** Design tokens for the generated views. */
+  readonly theme?: GenUiTheme;
   /** Human-readable name shown by MCP clients, at most 80 characters. */
   readonly title?: string;
   /** Plain-text summary of what the app does, at most 500 characters. */
@@ -967,7 +982,7 @@ export async function createAppHost(
   app: AppDefinition,
   options: AppHostRuntimeOptions = {},
 ): Promise<AppHostRuntime> {
-  const definition = resolveAppDefinition(app);
+  const definition = withDeclaredViews(resolveAppDefinition(app));
   if (
     definition.port !== undefined &&
     (!Number.isInteger(definition.port) || definition.port < 0 || definition.port > 65535)

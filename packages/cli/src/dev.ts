@@ -11,7 +11,9 @@ import {
   type EmbodyHost,
 } from "@embody/host";
 import { SqliteStorage } from "@embody/storage";
+import { withDeclaredViews, type CollectionView, type GenUiTheme } from "@embody/genui";
 import { appDirectory, loadApp, locateConfig } from "./config.js";
+import { buildViews } from "./build.js";
 
 /** Default SQLite file of a single-app development host, relative to the app. */
 export const DEV_SQLITE_PATH = ".embody/dev.sqlite";
@@ -21,6 +23,8 @@ export interface EmbodyDevConfig {
   readonly appId?: string;
   readonly version?: string;
   readonly plugins: readonly EmbodyPlugin[];
+  readonly views?: Readonly<Record<string, CollectionView>>;
+  readonly theme?: GenUiTheme;
   readonly port?: number;
   readonly principal?: Principal;
   readonly sqlitePath?: string;
@@ -45,7 +49,7 @@ export async function loadDevConfig(path?: string, reload = true): Promise<Embod
 
 /** Starts a loopback-only local host and development inspector. */
 export async function startDevServer(input: EmbodyDevConfig): Promise<DevServer> {
-  const config = resolveAppDefinition(input);
+  const config = withDeclaredViews(resolveAppDefinition(input));
   const principal = config.principal ?? {
     orgId: "local",
     actorId: "local-developer",
@@ -179,6 +183,8 @@ export function watchDevServer(
           defaultSqlitePath: DEV_SQLITE_PATH,
         });
         watcher ??= watchSources(config.directory, reload);
+        // Bundled custom views are built here too, so development needs no build step.
+        await buildViews(config);
         await server?.close();
         server = undefined;
         server = await startDevServer(config);

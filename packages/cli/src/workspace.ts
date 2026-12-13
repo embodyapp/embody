@@ -6,6 +6,7 @@ import { gatewayJwtVerifier } from "@embody/auth";
 import { createAppHost, type AppHostRuntime } from "@embody/host";
 import { findConfig, loadApp, type LoadedApp } from "./config.js";
 import { DEV_SQLITE_PATH, watchSources } from "./dev.js";
+import { buildViews } from "./build.js";
 
 /** Default port of the local development gateway (the CLI's default gateway URL). */
 export const DEV_GATEWAY_PORT = 3000;
@@ -192,6 +193,7 @@ export async function startLocalGateway(options: LocalGatewayOptions): Promise<L
   const apps = new Map(loaded.map((app) => [app.appId, app]));
   let gatewayUrl = "";
   const startApp = async (app: LoadedApp): Promise<void> => {
+    await buildViews(app);
     const runtime = await createAppHost(app, {
       host: "127.0.0.1",
       env: {

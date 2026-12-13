@@ -528,14 +528,14 @@ export function generatedEntityActions(
     const within = ordered.within;
     actions["move"] = {
       description: describe(
-        `Reorder ${noun}: place it before beforeId, or at the end when beforeId is null.`,
+        `Reorder ${noun}: place it before beforeId, or at the end when beforeId is null or omitted.`,
         within === undefined ? undefined : `Pass ${within} to move it to another group.`,
         revisionText,
       ),
       effect: "write",
       input: z.object({
         id,
-        beforeId: z.uuid().nullable(),
+        beforeId: z.uuid().nullable().default(null),
         ...expectedRevision,
         ...(within === undefined
           ? {}

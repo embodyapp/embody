@@ -27,6 +27,7 @@ export {
   type LoadedApp,
 } from "./config.js";
 export { startApp, START_SQLITE_PATH } from "./start.js";
+export { buildViews, viewBundles, type BuiltView } from "./build.js";
 export { DEV_SQLITE_PATH } from "./dev.js";
 export {
   DEV_CREDENTIALS_FILE,
@@ -234,7 +235,7 @@ function validate(value: unknown, schema: Schema, path = "input"): void {
 function usage(io: CliIo, code: number = EXIT.usage): number {
   return fail(
     io,
-    `Usage: embody dev [config|dir] [--gateway] [--port <gateway port>] | embody start [config|dir] | embody mcp --url <endpoint> [--token <token>] | embody mcp --dev [workspace] | embody mcp-config <client> [--dir <workspace>] [--name <server>] | embody source pack|upload [dir] [--workspace <ws>] [--app <app>] [--out <file>] | embody apps list|inspect <app> | embody <app> <entity> <create|get|list|update|delete> [id] [--flags] | embody <app> <action> [--flags]\n${MANAGE_USAGE}\nGlobal: --profile <name> --base-url <url> --token <token> --output json|table --request-timeout <seconds>`,
+    `Usage: embody dev [config|dir] [--gateway] [--port <gateway port>] | embody start [config|dir] | embody build [config|dir] | embody mcp --url <endpoint> [--token <token>] | embody mcp --dev [workspace] | embody mcp-config <client> [--dir <workspace>] [--name <server>] | embody source pack|upload [dir] [--workspace <ws>] [--app <app>] [--out <file>] | embody apps list|inspect <app> | embody <app> <entity> <create|get|list|update|delete> [id] [--flags] | embody <app> <action> [--flags]\n${MANAGE_USAGE}\nGlobal: --profile <name> --base-url <url> --token <token> --output json|table --request-timeout <seconds>`,
     code,
   );
 }

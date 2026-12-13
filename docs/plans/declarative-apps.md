@@ -148,6 +148,18 @@ These compile to the existing policy and veto mechanism, and appear in tool desc
 
 ## 5. Views from declarations (`@embody/genui`)
 
+**Status (D5): implemented.** What shipped, against the subsections below:
+
+- **One prebuilt view.** `@embody/genui` ships `dist/document-view.html`: the standard renderer plus a runtime that takes the document, its payload bindings, its read target and its callable targets from the tool result. Every generated view uses it, so generated views carry data only and need no app build. Tool names follow the calling endpoint: the runtime keeps the prefix of the tool that produced the view (`<app>__` on the workspace gateway, none on an app's own MCP endpoint).
+- **Opt in with `views`.** `defineApp({ plugins, views })` with `views` present (even `{}`) adds a `views` plugin of generated read actions: `views.<entity>List` and `views.<entity>Detail` for every entity, and `views.<name>` for each `collection(...)`. Apps without `views` are unchanged (open question 4 answered: only when declared, so existing manifests and tool lists stay the same).
+- **Default views (§5.1).** The list pages through records, opens them and has a create form. The detail view shows fields (references by the referenced record's title), the state as a badge with one button per allowed transition (a form when the target state requires fields), archive, restore, delete, an edit form, and a section per entity that references the record (history shown in order, with an add form). This is where D4's attached comments, labels, attachments and checklists appear.
+- **Collections (§5.2).** `layout` `columns`, `table` or `list`; `groupBy` a reference (groups are the referenced records, filterable with `groupFilter`), the `states` field or an enum. Each item has Open and a move control: the generated `move` when the entity is ordered within the group field (plus Move up), a button or form per allowed transition for states, otherwise `update`. `card` hints pick the title, subtitle, badges and meta fields.
+- **Inferred targets and bindings (§5.3).** Each entity gets one view (`<entity>-records`) and each collection its own; callable targets are derived from the entity's generated actions and its children's `create`, and payload bindings are computed with each document, so apps write neither.
+- **Theming (§5.4).** `defineApp({ theme })` takes checked tokens (hex colours, `rem`/`px` lengths, font names) and adds CSS to the prebuilt view; no app CSS.
+- **Custom views (§5.4).** `bundledView({ entry, ... })` declares a `kind: 'custom'` view by its browser entry. `embody build` (and `embody dev`, on every reload) bundles it with esbuild into `dist/views/` with a hash-pinned CSP; a host refuses to start while a declared bundle is missing.
+
+Limits: forms fill only string, enum and single-reference fields (GenUI form values are strings); numbers, booleans and lists show read-only, and an entity whose required fields include one of those gets no create form. GenUI has no drag and drop, so moves are buttons and selects. Groups show at most 50 items and a collection reads at most 500 records. Each generated view embeds the 544 KB prebuilt resource, and a host serves at most 16 MB of resources, so an app can have about 29 generated views. A view may call at most 100 targets; compilation fails beyond that. The generated `move` now accepts an omitted `beforeId` (the end of the group), since GenUI events cannot carry `null`.
+
 ### 5.1 Default views
 
 Every entity gets a list view, a detail view and create/edit forms, built from its schema, `display` hints, references (shown as names, picked from the referenced entity), states (shown as a badge plus transition buttons) and history entities (shown as a timeline on the parent). An app with no `views` key still has a usable human UI.
@@ -256,7 +268,7 @@ Each milestone ends when its exit criteria hold for both reference apps.
 | D2 | Declarative entities (**implemented in core**; app migration pending) | §4.1–§4.10 in core | Apps delete `stores()`/`entity()` casts, `defaulted()`, `reference()`, revision checks, status hooks and paging loops |
 | D3 | CLI and conventions (**implemented in the CLI, host and scaffold**; app migration pending) | §7 | Apps have no `src/index.ts`, no scripts directory and one Embody dependency |
 | D4 | Reusable plugins (**implemented in `@embody/plugins`**; app migration pending) | §6 | Kanban's comments, activity and preferences, and CRM's activities, use first-party plugins |
-| D5 | Views | §5 | Kanban board and CRM pipeline are `collection` views; app CSS, UI scripts, bundler scripts and binding code are deleted |
+| D5 | Views (**implemented in genui, host and CLI**; app migration pending) | §5 | Kanban board and CRM pipeline are `collection` views; app CSS, UI scripts, bundler scripts and binding code are deleted |
 | D6 | Tests and check | §8, §9 | Framework-behavior tests removed from apps; `embody check` runs in CI with budgets from §1.1 |
 
 D2 and D3 are independent and can run in parallel. D5 depends on D2 (states, ordering, references) for its move semantics.

@@ -14,6 +14,8 @@ import {
   watchDevServer,
 } from "./index.js";
 import { nearestWorkspace } from "./mcp-config.js";
+import { buildViews, describeBuilt } from "./build.js";
+import { loadApp } from "./config.js";
 
 const controller = new AbortController();
 process.once("SIGINT", () => controller.abort());
@@ -164,9 +166,31 @@ async function start(args: readonly string[]): Promise<number> {
   }
 }
 
+/** `embody build [config|dir]`: bundles the app's custom views. */
+async function build(args: readonly string[]): Promise<number> {
+  if (args.length > 1 || args[0]?.startsWith("--")) {
+    console.error("Usage: embody build [config|dir]");
+    return args[0] === "--help" ? 0 : 2;
+  }
+  try {
+    const app = await loadApp(await locateConfig(args[0]));
+    const built = await buildViews(app);
+    console.log(
+      built.length === 0
+        ? "Nothing to build: the app declares no bundled views."
+        : `Built ${built.length} view${built.length === 1 ? "" : "s"}:\n${describeBuilt(built, app.directory)}`,
+    );
+    return 0;
+  } catch (error) {
+    console.error(message(error, "Build failed"));
+    return 1;
+  }
+}
+
 const [command, ...rest] = process.argv.slice(2);
 if (command === "dev") process.exitCode = await dev(rest);
 else if (command === "start") process.exitCode = await start(rest);
+else if (command === "build") process.exitCode = await build(rest);
 else if (command === "mcp" && rest[0] !== "setup") process.exitCode = await mcp(rest);
 else if (command === "mcp-config")
   process.exitCode = await runMcpConfig(rest, { stdout: process.stdout, stderr: process.stderr });
