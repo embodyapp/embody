@@ -16,6 +16,7 @@
     "deploy:landing": "pnpm --filter @app/landing build && npx firebase-tools deploy --project \"${EMBODY_LANDING_FIREBASE_PROJECT:?set EMBODY_LANDING_FIREBASE_PROJECT to the Firebase project ID}\" --only hosting:embody",
     "format": "prettier --write .",
     "format:check": "prettier --check .",
+    "git:tidy": "node scripts/git-tidy.mjs",
     "prelint": "pnpm -r --filter './packages/**' --if-present build",
     "lint": "eslint . && node scripts/check-package-boundaries.mjs && pnpm skill:check",
     "skill:check": "node scripts/check-embody-skill.mjs",

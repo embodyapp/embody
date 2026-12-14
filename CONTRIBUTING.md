@@ -40,6 +40,8 @@ pnpm test:postgres
 
 ## Pull requests
 
+See [docs/GIT-WORKFLOW.md](docs/GIT-WORKFLOW.md) for branch naming, worktree hygiene, and `pnpm git:tidy`.
+
 Keep pull requests focused and include:
 
 - a clear description and rationale;
