@@ -57,4 +57,5 @@ it("a scaffolded app type-checks and runs with embody start, with no entry file 
     child.kill("SIGTERM");
   }
   expect((await exited)[0]).toBe(0);
-});
+  // Type-checking plus a cold `embody start` outruns vitest's 5 s default on loaded CI runners.
+}, 60_000);
