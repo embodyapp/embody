@@ -3,6 +3,7 @@ import { chmod, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import {
   AppDeletionReceiptSchema,
+  BUILD_RECIPE_V2,
   AppListSchema,
   AppStatusSchema,
   CapabilitiesSchema,
@@ -18,6 +19,7 @@ import {
   type AppDeletionReceipt,
   type AppStatus,
   type ReleaseSummary,
+  type BuildRecipeId,
   type Capabilities,
   type DeploymentStatus,
   type SecretStatus,
@@ -166,6 +168,25 @@ function seconds(value: string | undefined, name: string, fallbackSeconds: numbe
   if (!Number.isFinite(n) || n <= 0 || n > 86_400)
     throw new Failure(EXIT.usage, `--${name} must be more than 0 and at most 86400 seconds`);
   return n * 1000;
+}
+
+/**
+ * The hosted build recipe the app's `package.json` selects: the umbrella recipe when it depends
+ * on `embody`, otherwise `undefined` (the original recipe, which submissions leave unnamed).
+ * The isolated build derives the same answer from the same file and rejects a mismatch.
+ */
+export async function hostedRecipe(dir: string): Promise<BuildRecipeId | undefined> {
+  try {
+    const manifest = JSON.parse(await readFile(join(dir, "package.json"), "utf8")) as {
+      dependencies?: Record<string, unknown>;
+    };
+    return manifest.dependencies !== undefined && "embody" in manifest.dependencies
+      ? BUILD_RECIPE_V2.id
+      : undefined;
+  } catch {
+    // hostedCapabilities reports an unreadable package.json.
+    return undefined;
+  }
 }
 
 /**
@@ -609,6 +630,7 @@ async function deploy(args: readonly string[], context: ManageContext): Promise<
   const waitTimeout = seconds(options.values["wait-timeout"], "wait-timeout", 1_800);
   // Local checks first: nothing is sent for a project that cannot deploy.
   const capabilities = await hostedCapabilities(dir);
+  const recipe = await hostedRecipe(dir);
   const packedResult = await packProject(dir);
   if (!packedResult.ok)
     throw new Failure(packedResult.internal ? EXIT.internal : EXIT.usage, packedResult.message);
@@ -652,6 +674,7 @@ async function deploy(args: readonly string[], context: ManageContext): Promise<
     },
     expectedGeneration: app.generation,
     capabilities,
+    ...(recipe === undefined ? {} : { recipe }),
     // M15: the release reads every app secret at its latest enabled version (by reference).
     secretReferences: await secretReferences(client, app),
   };

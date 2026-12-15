@@ -3,6 +3,8 @@ import { ConflictError, appManifestSchema } from "@embody/core";
 import {
   ArtifactManifestSchema,
   BUILD_RECIPE,
+  BUILD_RECIPE_V2,
+  buildRecipeById,
   BuildOutputSchema,
   DigestSchema,
   HOSTED_PROFILE,
@@ -158,7 +160,13 @@ docker rmi -f "$I" >/dev/null 2>&1 || true
  * image with a platform Dockerfile that has no RUN instruction (customer output is never
  * executed here), and reports the manifest digest through the provider's step output.
  */
-export function assembleScript(): string {
+export function assembleScript(recipeId: string = BUILD_RECIPE.id): string {
+  const recipe = buildRecipeById(recipeId);
+  if (recipe === undefined) throw new TypeError("Unknown build recipe");
+  const command =
+    recipe === BUILD_RECIPE_V2
+      ? '["node", "node_modules/embody/bin/embody.js", "start"]'
+      : `["node", "${BUILD_RECIPE.entrypoint}"]`;
   return `set -eu
 W="\${EMBODY_WORKSPACE:-/workspace}"
 OUT="\${BUILDER_OUTPUT:-/builder/outputs}"
@@ -177,13 +185,13 @@ COPY --chown=node:node . /app
 WORKDIR /app
 USER node
 ENV NODE_ENV=production
-CMD ["node", "${BUILD_RECIPE.entrypoint}"]
+CMD ${command}
 EMBODY_DOCKERFILE
 docker build --network none --no-cache -q -f "$W/assemble/Dockerfile" \\
   --build-arg RUNTIME_IMAGE="$EMBODY_RUNTIME_IMAGE" \\
   --label org.embody.workspace="$EMBODY_WORKSPACE_ID" --label org.embody.app="$EMBODY_APP_ID" \\
   --label org.embody.deployment="$EMBODY_DEPLOYMENT_ID" --label org.embody.artifact="$EMBODY_ARTIFACT_ID" \\
-  --label org.embody.source="$EMBODY_SOURCE_DIGEST" --label org.embody.recipe=${BUILD_RECIPE.id} \\
+  --label org.embody.source="$EMBODY_SOURCE_DIGEST" --label org.embody.recipe=${recipe.id} \\
   -t "$EMBODY_IMAGE" "$W/assemble/context/app" >/dev/null
 digest=$(sha256sum "$W/admit/manifest.json" | cut -d' ' -f1)
 printf '{"manifestDigest":"sha256:%s","outputBytes":%s}' "$digest" "$bytes" > "$OUT/output"
@@ -253,9 +261,13 @@ export interface BuildPlanInput {
   readonly sourceBytes: number;
   /** Short-lived read capability for exactly the verified source object. */
   readonly sourceUrl: string;
+  /** The recipe the app declares; omitted means v1, whose plan is unchanged. */
+  readonly recipe?: string;
 }
 export function planBuild(recipe: BuildRecipeConfig, input: BuildPlanInput): BuildPlan {
   assertRecipeConfig(recipe);
+  const recipeId = input.recipe ?? BUILD_RECIPE.id;
+  if (buildRecipeById(recipeId) === undefined) throw new TypeError("Unknown build recipe");
   if (
     !/^ws_[a-z0-9]{8,64}$/.test(input.workspaceId) ||
     !/^app_[a-z0-9]{8,64}$/.test(input.appId) ||
@@ -288,6 +300,10 @@ export function planBuild(recipe: BuildRecipeConfig, input: BuildPlanInput): Bui
           ...common,
           ["EMBODY_SOURCE_BYTES", String(input.sourceBytes)],
           ["EMBODY_SOURCE_URL", "$_SOURCE_URL"],
+          // v1 plans carry no recipe variable, so their provenance digest never changes.
+          ...(recipeId === BUILD_RECIPE.id
+            ? []
+            : ([["EMBODY_RECIPE", recipeId]] as [string, string][])),
         ),
         timeout: "150s",
       },
@@ -303,7 +319,7 @@ export function planBuild(recipe: BuildRecipeConfig, input: BuildPlanInput): Bui
         id: "assemble",
         name: recipe.dockerImage,
         entrypoint: "sh",
-        args: ["-c", escapeDollars(assembleScript())],
+        args: ["-c", escapeDollars(assembleScript(recipeId))],
         env: env(...common, ["EMBODY_RUNTIME_IMAGE", recipe.runtimeImage], ["EMBODY_IMAGE", image]),
         timeout: "120s",
       },
@@ -573,7 +589,10 @@ function parseJson(text: string | undefined): unknown {
   }
 }
 const isCount = (value: unknown) => Number.isSafeInteger(value) && (value as number) >= 0;
-function prepareOutput(text: string | undefined): PrepareOutput | BuildErrorCode | undefined {
+function prepareOutput(
+  text: string | undefined,
+  recipe: string,
+): PrepareOutput | BuildErrorCode | undefined {
   const value = parseJson(text) as Record<string, unknown> | undefined;
   if (!value || typeof value !== "object") return undefined;
   if (typeof value["rejected"] === "string") {
@@ -590,7 +609,7 @@ function prepareOutput(text: string | undefined): PrepareOutput | BuildErrorCode
   }
   const audit = value["audit"] as Record<string, unknown> | undefined;
   if (
-    value["recipe"] !== BUILD_RECIPE.id ||
+    value["recipe"] !== recipe ||
     !DigestSchema.safeParse(value["sourceDigest"]).success ||
     !DigestSchema.safeParse(value["treeDigest"]).success ||
     !DigestSchema.safeParse(value["lockfileDigest"]).success ||
@@ -623,11 +642,14 @@ export type AdmissionDecision =
 export async function decideAdmission(input: {
   readonly plan: Pick<BuildPlan, "image" | "configDigest" | "outputPrefix">;
   readonly record: Pick<ArtifactRecord, "sourceDigest">;
-  readonly submission: Pick<DeploymentSubmission, "capabilities">;
+  readonly submission: Pick<DeploymentSubmission, "capabilities"> &
+    Partial<Pick<DeploymentSubmission, "recipe">>;
   readonly build: ProviderBuild;
   readonly readOutput: (path: string, maxBytes: number) => Promise<Uint8Array | null>;
 }): Promise<AdmissionDecision> {
   const { build, plan } = input;
+  const recipeId = input.submission.recipe ?? BUILD_RECIPE.id;
+  const recipe = buildRecipeById(recipeId) ?? BUILD_RECIPE;
   const pushed = build.images.find((image) => image.name === plan.image);
   const pushedDigest =
     pushed && /^sha256:[a-f0-9]{64}$/.test(pushed.digest) ? pushed.digest : undefined;
@@ -641,7 +663,7 @@ export async function decideAdmission(input: {
     (build.unplanned?.length ?? 0) > 0
   )
     return reject("PROVENANCE_INVALID");
-  const prepared = prepareOutput(build.stepOutputs[0]);
+  const prepared = prepareOutput(build.stepOutputs[0], recipeId);
   if (build.status === "TIMEOUT") return reject("BUILD_TIMEOUT");
   if (build.status === "INTERNAL_ERROR") return reject("DEPENDENCY_UNAVAILABLE");
   if (build.status !== "SUCCESS") {
@@ -696,6 +718,8 @@ export async function decideAdmission(input: {
   } catch {
     return reject("MANIFEST_INVALID");
   }
+  // The sandbox only claims its recipe; the trusted prepare step already fixed it.
+  if (output.recipe !== recipe.id) return reject("MANIFEST_INVALID");
   const workflows = Object.entries(catalog.workflows ?? {})
     .map(([target, workflow]) => ({
       target,
@@ -727,11 +751,11 @@ export async function decideAdmission(input: {
   const manifest = ArtifactManifestSchema.safeParse({
     version: 1,
     profile: capabilities.profile,
-    recipe: BUILD_RECIPE.id,
-    nodeMajor: BUILD_RECIPE.nodeMajor,
+    recipe: recipe.id,
+    nodeMajor: recipe.nodeMajor,
     appId: output.appId,
     appVersion: output.appVersion,
-    entrypoint: BUILD_RECIPE.entrypoint,
+    entrypoint: recipe.entrypoint,
     publishes,
     subscriptions,
     workflows,
@@ -830,7 +854,7 @@ export class BuildAdmission {
           sourceUploadId: source.uploadId,
           sourceDigest: source.digest,
           state: "building",
-          recipe: BUILD_RECIPE.id,
+          recipe: submission.recipe ?? BUILD_RECIPE.id,
           configDigest: plan.configDigest,
           image: plan.image,
           outputPrefix: plan.outputPrefix,
@@ -869,6 +893,7 @@ export class BuildAdmission {
       sourceDigest: source.digest,
       sourceBytes: source.bytes,
       sourceUrl,
+      ...(submission.recipe === undefined ? {} : { recipe: submission.recipe }),
     });
   }
 
