@@ -223,6 +223,17 @@ export function assertRequestOnlyPlugins(plugins: readonly EmbodyPlugin[]): void
 // @public (undocumented)
 export function assertUniqueMappedTargets(targets: readonly string[]): void;
 
+// @public
+export interface BackfillCounts {
+    // (undocumented)
+    readonly scanned: number;
+    // (undocumented)
+    readonly updated: number;
+}
+
+// @public
+export function backfillServerFields(entity: CompiledEntity, orgId: string, transaction: EntityTransaction): Promise<BackfillCounts>;
+
 // @public (undocumented)
 export class BadRequestError extends EmbodyError {
     constructor(message?: string, details?: readonly ValidationIssue[]);
@@ -983,6 +994,7 @@ export class Kernel {
     constructor(options: KernelOptions);
     // (undocumented)
     get actionTargets(): readonly string[];
+    backfillEntities(orgId: string): Promise<Readonly<Record<string, BackfillCounts>>>;
     // (undocumented)
     boot(): Promise<void>;
     execute(target: string, input: unknown, options: ExecutionOptions | Principal): Promise<unknown>;

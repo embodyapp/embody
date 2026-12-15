@@ -80,8 +80,10 @@ export {
   type ReferenceDeleteBehavior,
 } from "./declarations.js";
 export {
+  backfillServerFields,
   compileEntity,
   generatedEntityActions,
+  type BackfillCounts,
   type CompiledEntity,
   type DeadLetterRow,
   type EntityLifecycle,

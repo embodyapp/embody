@@ -15,6 +15,8 @@ import {
 } from "./index.js";
 import { nearestWorkspace } from "./mcp-config.js";
 import { buildViews, describeBuilt } from "./build.js";
+import { createAppHost } from "@embody/host";
+import { START_SQLITE_PATH } from "./start.js";
 import { writeDockerfile } from "./dockerfile.js";
 import { previewView, readFixtures } from "./preview.js";
 import { writeFile } from "node:fs/promises";
@@ -206,6 +208,60 @@ async function build(args: readonly string[]): Promise<number> {
   }
 }
 
+/**
+ * `embody migrate [config|dir] [--org <id>]`: gives records written before the app declared
+ * `concurrency`, `archivable`, `ordered` or `history` the fields those declarations own.
+ */
+async function migrate(args: readonly string[]): Promise<number> {
+  const usage = "Usage: embody migrate [config|dir] [--org <organization id>]";
+  let org: string | undefined;
+  const positional: string[] = [];
+  for (let index = 0; index < args.length; index += 1) {
+    const arg = args[index]!;
+    if (arg === "--help") {
+      console.error(usage);
+      return 0;
+    }
+    if (arg === "--org" && args[index + 1] !== undefined) {
+      org = args[index + 1];
+      index += 1;
+    } else if (arg.startsWith("--")) {
+      console.error(usage);
+      return 2;
+    } else positional.push(arg);
+  }
+  if (positional.length > 1) {
+    console.error(usage);
+    return 2;
+  }
+  try {
+    const app = await loadApp(await locateConfig(positional[0]), {
+      defaultSqlitePath: START_SQLITE_PATH,
+    });
+    // The same storage `embody start` opens: DATABASE_URL, else the app's SQLite file.
+    const runtime = await createAppHost(app);
+    try {
+      // Single-tenant apps use their workspace as the organization; local runs use "local".
+      const orgId = org ?? process.env["EMBODY_WORKSPACE_ID"] ?? "local";
+      const report = await runtime.kernel.backfillEntities(orgId);
+      const lines = Object.entries(report).map(
+        ([target, counts]) => `${target}: ${counts.scanned} records, ${counts.updated} updated`,
+      );
+      console.log(
+        lines.length === 0
+          ? "Nothing to migrate: no entity declares server-owned fields."
+          : `${app.appId} (organization ${orgId}):\n${lines.map((line) => `  ${line}`).join("\n")}`,
+      );
+    } finally {
+      await runtime.stop();
+    }
+    return 0;
+  } catch (error) {
+    console.error(message(error, "Migration failed"));
+    return 1;
+  }
+}
+
 /** `embody preview <view>`: renders a view against fixture data on a throwaway database. */
 async function preview(args: readonly string[]): Promise<number> {
   const usage =
@@ -331,6 +387,7 @@ const [command, ...rest] = process.argv.slice(2);
 if (command === "dev") process.exitCode = await dev(rest);
 else if (command === "start") process.exitCode = await start(rest);
 else if (command === "build") process.exitCode = await build(rest);
+else if (command === "migrate") process.exitCode = await migrate(rest);
 else if (command === "preview") process.exitCode = await preview(rest);
 else if (command === "test") process.exitCode = await test(rest);
 else if (command === "check") process.exitCode = await check(rest);
