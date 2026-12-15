@@ -26,8 +26,10 @@ import {
   ValidationError,
 } from "./errors.js";
 import {
+  backfillServerFields,
   compileEntity,
   generatedEntityActions,
+  type BackfillCounts,
   type CompiledEntity,
   type DeadLetterRow,
   type EntityTransaction,
@@ -299,6 +301,28 @@ export class Kernel {
     await this.cleanup();
     this.state = "stopped";
   }
+  /**
+   * Gives one organization's records stored before an entity declared `concurrency`,
+   * `archivable`, `ordered` or `history` the server-owned fields they lack (see
+   * {@link backfillServerFields}). Idempotent; reports each affected entity's counts.
+   */
+  public async backfillEntities(orgId: string): Promise<Readonly<Record<string, BackfillCounts>>> {
+    if (this.state !== "ready") throw new DependencyError("Kernel is not ready");
+    const storage = this.options.storage;
+    if (storage.transaction === undefined)
+      throw new DependencyError("Storage does not support transactions");
+    const report: Record<string, BackfillCounts> = {};
+    for (const entity of [...this.entities.values()].sort((a, b) =>
+      a.target < b.target ? -1 : 1,
+    )) {
+      if (entity.declarations.serverFields.length === 0) continue;
+      report[entity.target] = await storage.transaction(orgId, (tx) =>
+        backfillServerFields(entity, orgId, tx),
+      );
+    }
+    return report;
+  }
+
   /** Executes a registered action in an org-bound transaction. */
   public async execute(
     target: string,

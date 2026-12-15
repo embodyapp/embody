@@ -631,3 +631,88 @@ export function compileEntity<TData extends Record<string, unknown>>(
   };
   return compiled;
 }
+
+/** What {@link backfillServerFields} did for one entity. */
+export interface BackfillCounts {
+  readonly scanned: number;
+  readonly updated: number;
+}
+
+const BACKFILL_MAX_RECORDS = 100_000;
+const BACKFILL_POSITION_GAP = 1024;
+
+/**
+ * Gives records stored before an entity declared `concurrency`, `archivable`, `ordered` or
+ * `history` the server-owned fields they lack: `revision` 0, `archived` false, an author of
+ * `system`, a `position` after the group's existing ones and a `sequence` after the parent's,
+ * both in creation order. Records that already have a field keep it, so it is idempotent. It
+ * writes through the storage port directly: no hooks run and no events are published.
+ */
+export async function backfillServerFields(
+  entity: CompiledEntity,
+  orgId: string,
+  transaction: EntityTransaction,
+): Promise<BackfillCounts> {
+  const declarations = entity.declarations;
+  if (declarations.serverFields.length === 0) return { scanned: 0, updated: 0 };
+  const rows: EntityRecord<Record<string, unknown>>[] = [];
+  for (let offset = 0; ; offset += 100) {
+    const page = await transaction.entities.list<Record<string, unknown>>(
+      orgId,
+      entity.entityType,
+      { limit: 100, offset },
+    );
+    rows.push(...page);
+    if (rows.length > BACKFILL_MAX_RECORDS)
+      throw new ConflictError(
+        `More than ${BACKFILL_MAX_RECORDS} ${entity.entityType} records; backfill in batches`,
+      );
+    if (page.length < 100) break;
+  }
+  rows.sort((a, b) =>
+    a.createdAt === b.createdAt ? (a.id < b.id ? -1 : 1) : a.createdAt < b.createdAt ? -1 : 1,
+  );
+  const group = (row: EntityRecord<Record<string, unknown>>, field: string | undefined) =>
+    field === undefined ? "" : JSON.stringify(row.data[field] ?? null);
+  const counters = (field: string, within: string | undefined, step: number) => {
+    const highest = new Map<string, number>();
+    for (const row of rows) {
+      const value = row.data[field];
+      if (typeof value === "number")
+        highest.set(group(row, within), Math.max(highest.get(group(row, within)) ?? 0, value));
+    }
+    return (row: EntityRecord<Record<string, unknown>>): number => {
+      const key = group(row, within);
+      const next = (highest.get(key) ?? 0) + step;
+      highest.set(key, next);
+      return next;
+    };
+  };
+  const nextPosition = counters("position", declarations.ordered?.within, BACKFILL_POSITION_GAP);
+  const nextSequence = counters("sequence", declarations.history?.on, 1);
+  let updated = 0;
+  for (const row of rows) {
+    const filled: Record<string, unknown> = {};
+    for (const field of declarations.serverFields) {
+      if (row.data[field] !== undefined) continue;
+      if (field === "position") filled[field] = nextPosition(row);
+      else if (field === "sequence") filled[field] = nextSequence(row);
+      else {
+        const fieldSchema = declarations.schema.shape[field] as z.ZodType | undefined;
+        const result = fieldSchema?.safeParse(undefined);
+        if (result?.success) filled[field] = result.data;
+      }
+    }
+    if (Object.keys(filled).length === 0) continue;
+    const saved = await transaction.entities.update<Record<string, unknown>>(
+      orgId,
+      entity.entityType,
+      row.id,
+      { data: { ...row.data, ...filled }, expectedUpdatedAt: row.updatedAt },
+    );
+    if (saved === null)
+      throw new ConflictError(`${entity.entityType} ${row.id} changed during the backfill`);
+    updated += 1;
+  }
+  return { scanned: rows.length, updated };
+}
