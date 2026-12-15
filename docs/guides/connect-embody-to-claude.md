@@ -26,15 +26,15 @@ Not separately tested. Claude desktop and mobile use the same connectors as the 
 
 ## Claude Code
 
-Not yet verified live with OAuth sign-in. Two options:
+Verified live with OAuth sign-in on 2026-12-15 (Claude Code 2.1.347). Two options:
 
-- **Sign in with OAuth** (expected to work, unverified):
+- **Sign in with OAuth** (verified):
 
   ```sh
   claude mcp add --transport http embody https://<gateway>/w/<workspace>/mcp
   ```
 
-  Then run `/mcp` inside Claude Code and choose **Authenticate** for `embody`. A browser opens for sign-in.
+  Then run `/mcp` inside Claude Code and choose **Authenticate** for `embody`. A browser opens for sign-in. If `/mcp` reports that `embody` rejected the new credentials, quit Claude Code, start it again and authenticate again; that fixed it in the first trial.
 
 - **Workspace key** (works today, no sign-in): add the key as a header.
 

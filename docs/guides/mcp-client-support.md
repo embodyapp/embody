@@ -8,7 +8,7 @@ Which MCP clients can connect to an Embody workspace, and how. The hosted worksp
 |---|---|---|---|
 | Claude web (claude.ai) | Yes | 2026-12-14 | Demo gateway with WorkOS AuthKit, CIMD client `https://claude.ai/oauth/mcp-oauth-client-metadata`, sign-in and tool use through the connector. claude.ai sends `server/discover` before `initialize`. |
 | Claude desktop and mobile | Not tested | n/a | Expected to share connectors with claude.ai. |
-| Claude Code | OAuth not yet verified | n/a | Workspace key header works today. |
+| Claude Code | Yes | 2026-12-15 | Claude Code 2.1.347 on the demo gateway with no header: `claude mcp add --transport http`, then `/mcp` Authenticate; tools listed and called. The first attempt reported "rejected on reconnect" (gateway logged 401s); restarting Claude Code and authenticating again worked. Cause not confirmed. The workspace key header also still works. |
 | Claude cloud routines | Not yet verified | n/a | Cannot sign in interactively; key header or account connectors. |
 | ChatGPT | Not yet verified | n/a | See [Connect Embody to ChatGPT](./connect-embody-to-chatgpt.md). |
 | MCP Inspector | Not tested against the gateway | n/a | Needs DCR. |
