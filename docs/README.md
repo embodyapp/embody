@@ -73,6 +73,12 @@ Master the architecture of Embody:
 - **[Gateway & Control Plane](./guides/07-gateway-and-control-plane.md)**: Aggregated MCP endpoints and centralized routing.
 - **[Durable Workflows](./guides/08-durable-workflows.md)**: Versioned DAGs, retries, cancellation, compensation, and deterministic tests.
 
+### 🔌 Connect chat clients
+- **[Connect Embody to Claude](./guides/connect-embody-to-claude.md)**: Web, desktop, mobile, Claude Code and cloud routines.
+- **[Connect Embody to ChatGPT](./guides/connect-embody-to-chatgpt.md)**: Custom MCP connector (not yet verified live).
+- **[Add people to a workspace](./guides/add-people-to-a-workspace.md)**: Members, scopes, revocation and security notes.
+- **[MCP client support](./guides/mcp-client-support.md)**: What is verified and what is pending.
+
 ### 🤖 [Agent Integrations](./agent-integrations/01-model-context-protocol.md)
 Connect your AI agents seamlessly:
 - **[Model Context Protocol (MCP)](./agent-integrations/01-model-context-protocol.md)**: Target mapping, JSON schemas, and error envelopes.
