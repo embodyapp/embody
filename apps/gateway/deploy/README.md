@@ -42,6 +42,7 @@ chmod 600 apps/gateway/deploy/.env.deploy
 | `PLATFORM_DATABASE_URL` | runtime | The `embody_platform_runtime` role (table DML only). Written by `configure-hosted.mjs platform`. |
 | `GATEWAY_JWT_SECRET` | runtime | At least 32 bytes; every app's key is derived from it. |
 | `GATEWAY_JWT_ISSUER` | runtime | The issuer of the gateway's tokens. Must stay equal to what the running apps were deployed with. A generic name, not a service name. |
+| `GATEWAY_CALLS_PER_MINUTE` | runtime | Optional per-workspace call quota per minute; default 60. |
 | `GATEWAY_PUBLIC_URL`, `GATEWAY_OAUTH_ISSUER`, `GATEWAY_OAUTH_JWKS_URL`, `GATEWAY_OAUTH_SCOPES` | runtime | OAuth sign-in for chat clients; off when the issuer is unset. |
 | `PLATFORM_ADMIN_DATABASE_URL` or `ROOT_ENV_FILE` | configure-hosted | The database administrator connection. Never written to the deploy env file or uploaded. |
 | `SMOKE_WORKSPACE_ID` | smoke-workspace | A separate workspace for smoking a no-traffic revision. |

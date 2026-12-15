@@ -28,6 +28,7 @@ const { releases, probe } = openPlatformExtras(config.platformUrl, config.caFile
 // store: it also holds the OAuth members, which are never cached.
 const platform = await openPlatformStore(config.platformUrl, config.caFile, {
   allowPrivateEndpoints: false,
+  ...(config.callsPerMinute ? { callsPerMinute: config.callsPerMinute } : {}),
 });
 const store = new CachedGatewayStore(platform, postgresCatalogSource(probe));
 // EMBODY_LOCAL_APPS=1 lets a local test of this layout reach catalogued http://127.0.0.1 apps
