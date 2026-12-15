@@ -1,9 +1,10 @@
+import { writeFile } from "node:fs/promises";
 import { mkdtemp, readFile, rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { gunzipSync } from "node:zlib";
 import { describe, expect, it } from "vitest";
-import { EXIT, hostedCapabilities, resolveTarget } from "../src/index.js";
+import { EXIT, hostedCapabilities, hostedRecipe, resolveTarget } from "../src/index.js";
 import { APP, ARG_CANARY, CANARY, NAME, cleanups, project, topology } from "./topology.js";
 
 describe("M14.a deploy, reconnect and status", () => {
@@ -491,5 +492,24 @@ describe("M14.c workspace prefixes, MCP setup and redaction", () => {
     await expect(hostedCapabilities(await project({ profile: "gpu" }))).rejects.toThrow(
       /Invalid hosted declaration/,
     );
+  });
+
+  it("declares the umbrella build recipe only when the app depends on `embody`", async () => {
+    const dir = await project();
+    expect(await hostedRecipe(dir)).toBeUndefined();
+    const manifest = (dependencies: Record<string, string>) =>
+      JSON.stringify({
+        name: NAME,
+        type: "module",
+        dependencies,
+        embody: { hosted: { profile: "request-only-v1" } },
+      });
+    await writeFile(
+      join(dir, "package.json"),
+      manifest({ "@embody/core": "^0.1.0", "@embody/host": "^0.1.0" }),
+    );
+    expect(await hostedRecipe(dir)).toBeUndefined();
+    await writeFile(join(dir, "package.json"), manifest({ embody: "^0.1.0" }));
+    expect(await hostedRecipe(dir)).toBe("embody-node24-pnpm-v2");
   });
 });

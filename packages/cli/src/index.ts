@@ -27,6 +27,22 @@ export {
   type LoadedApp,
 } from "./config.js";
 export { startApp, START_SQLITE_PATH } from "./start.js";
+export {
+  GENERATED_DOCKERFILE_MARKER,
+  generateDockerfile,
+  writeDockerfile,
+  type DockerfileOptions,
+  type WrittenDockerfile,
+} from "./dockerfile.js";
+export {
+  FIXTURE_FILES,
+  previewHtml,
+  previewView,
+  previewableViews,
+  readFixtures,
+  type Fixtures,
+  type PreviewResult,
+} from "./preview.js";
 export { buildViews, viewBundles, type BuiltView } from "./build.js";
 export {
   budgetOf,
@@ -60,7 +76,7 @@ import { runSourceCommand } from "./source.js";
 import { EXIT, USAGE as MANAGE_USAGE, runManageCommand } from "./manage.js";
 import { joinUrl as gatewayUrl, resolveTarget, TargetError } from "./target.js";
 
-export { EXIT, hostedCapabilities } from "./manage.js";
+export { EXIT, hostedCapabilities, hostedRecipe } from "./manage.js";
 export { resolveTarget, type GatewayTarget } from "./target.js";
 export interface CliIo {
   readonly stdin: NodeJS.ReadableStream;

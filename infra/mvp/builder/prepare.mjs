@@ -103,20 +103,29 @@ try {
   const packageJson = await readFile(join(src, "package.json"), "utf8");
   const lockfile = await readFile(join(src, BUILD_RECIPE.lockfile), "utf8").catch(() => undefined);
   inputs = checkBuildInputs({ packageJson, lockfile, framework });
+  // The app's dependencies select the recipe; the submission must have declared the same one
+  // (a v1 plan carries no EMBODY_RECIPE).
+  const declared = env.EMBODY_RECIPE ?? BUILD_RECIPE.id;
+  if (inputs.recipe !== declared)
+    await reject("UNSUPPORTED_RUNTIME", `the app's dependencies select ${inputs.recipe}`);
 } catch (error) {
   if (error instanceof BuildPolicyError) await reject(error.code, error.detail);
   throw error;
 }
 
 // 3. Dependencies into a store, with no lifecycle scripts and no customer config.
-const registry = await startFrameworkRegistry(FRAMEWORK_DIR, framework);
+// Recipe v2 depends on the unscoped `embody` package, which scope routing cannot reach, so its
+// registry is the default one and forwards everything but the framework to the public registry.
+const registry = await startFrameworkRegistry(FRAMEWORK_DIR, framework, {
+  proxy: inputs.recipe !== BUILD_RECIPE.id,
+});
 const home = join(W, "prepare-home");
 await mkdir(home, { recursive: true });
 const pnpmEnv = { PATH: env.PATH, HOME: home, CI: "true", COREPACK_ENABLE_STRICT: "0" };
 const pnpmArgs = [
   "--store-dir",
   join(W, "store"),
-  `--config.registry=${BUILD_RECIPE.publicRegistry}`,
+  `--config.registry=${inputs.recipe === BUILD_RECIPE.id ? BUILD_RECIPE.publicRegistry : registry.url}`,
   `--config.@embody:registry=${registry.url}`,
   "--config.ignore-pnpmfile=true",
   "--config.ignore-scripts=true",
@@ -175,7 +184,7 @@ try {
   await chownTree(src);
   await chownTree(join(W, "store"));
   await stepOutput({
-    recipe: BUILD_RECIPE.id,
+    recipe: inputs.recipe,
     sourceDigest: env.EMBODY_SOURCE_DIGEST,
     treeDigest: summary.treeDigest,
     lockfileDigest: inputs.lockfileDigest,

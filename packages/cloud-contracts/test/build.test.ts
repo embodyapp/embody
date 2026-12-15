@@ -4,6 +4,9 @@ import {
   ArtifactManifestSchema,
   ArtifactStatusSchema,
   BUILD_RECIPE,
+  BUILD_RECIPE_V2,
+  BUILD_RECIPES,
+  buildRecipeById,
   BuildErrorSchema,
   BuildOutputSchema,
   BuildPolicyError,
@@ -356,5 +359,151 @@ describe("M11 build log redaction", () => {
     const long = redactBuildLog("x".repeat(BUILD_RECIPE.maxLogBytes + 10));
     expect(long.endsWith("[TRUNCATED]\n")).toBe(true);
     expect(Buffer.byteLength(long)).toBeLessThan(BUILD_RECIPE.maxLogBytes + 64);
+  });
+});
+
+describe("umbrella-package build recipe (embody-node24-pnpm-v2)", () => {
+  const umbrella = [
+    ...framework,
+    { name: "embody", version: "0.1.0", integrity: integrity("embody") },
+  ];
+  const v2Package = (overrides: Record<string, unknown> = {}) =>
+    packageJson({ dependencies: { embody: "^0.1.0", zod: "^4.0.0" }, ...overrides });
+  const v2Lock = (embodyIntegrity = integrity("embody")) => `lockfileVersion: '9.0'
+
+importers:
+
+  .:
+    dependencies:
+      embody:
+        specifier: ^0.1.0
+        version: 0.1.0
+      zod:
+        specifier: ^4.0.0
+        version: 4.1.0
+    devDependencies:
+      typescript:
+        specifier: ^5.9.3
+        version: 5.9.3
+
+packages:
+
+  embody@0.1.0:
+    resolution: {integrity: ${embodyIntegrity}}
+
+  '@embody/core@0.1.0':
+    resolution: {integrity: ${framework[0]!.integrity}}
+
+  zod@4.1.0:
+    resolution: {integrity: ${integrity("zod")}}
+
+  typescript@5.9.3:
+    resolution: {integrity: ${integrity("ts")}}
+`;
+  const checkV2 = (pkg = v2Package(), lock = v2Lock()) =>
+    checkBuildInputs({ packageJson: pkg, lockfile: lock, framework: umbrella });
+
+  it("keeps the v1 recipe exactly as it was and adds v2 beside it", () => {
+    expect(BUILD_RECIPE.id).toBe("embody-node24-pnpm-v1");
+    expect(BUILD_RECIPE.entrypoint).toBe("dist/src/index.js");
+    expect(BUILD_RECIPE_V2.id).toBe("embody-node24-pnpm-v2");
+    expect(BUILD_RECIPE_V2.entrypoint).toBe("embody start");
+    expect(BUILD_RECIPE_V2.configOutput).toBe("embody.config.ts");
+    expect(buildRecipeById(BUILD_RECIPE.id)).toBe(BUILD_RECIPE);
+    expect(buildRecipeById(BUILD_RECIPE_V2.id)).toBe(BUILD_RECIPE_V2);
+    expect(buildRecipeById("embody-node24-pnpm-v3")).toBeUndefined();
+    expect(Object.keys(BUILD_RECIPES)).toEqual([BUILD_RECIPE.id, BUILD_RECIPE_V2.id]);
+  });
+  it("selects the recipe from the app's dependencies", () => {
+    expect(check().recipe).toBe(BUILD_RECIPE.id);
+    expect(checkV2().recipe).toBe(BUILD_RECIPE_V2.id);
+    expect(checkV2().packages.map((p) => p.name)).toContain("embody");
+  });
+  it("binds the unscoped umbrella package to the bundled build too", () => {
+    // `embody` is not in the @embody scope, so a public package of that name must never be used.
+    expect(reason(() => checkV2(v2Package(), v2Lock(integrity("public-embody"))))).toBe(
+      "UNSUPPORTED_RUNTIME",
+    );
+    expect(
+      reason(() =>
+        checkBuildInputs({
+          packageJson: v2Package(),
+          lockfile: v2Lock(),
+          framework,
+        }),
+      ),
+    ).toBe("UNSUPPORTED_RUNTIME");
+  });
+  it("does not accept a v1 app that lacks core and host, or a v2 app with a stale lockfile", () => {
+    expect(reason(() => check(packageJson({ dependencies: { zod: "^4.0.0" } }), lockfile()))).toBe(
+      "UNSUPPORTED_RUNTIME",
+    );
+    expect(reason(() => checkV2(v2Package({ dependencies: { embody: "^0.2.0" } })))).toBe(
+      "LOCKFILE_REJECTED",
+    );
+  });
+  it("accepts either recipe in build output and pairs each manifest with its entrypoint", () => {
+    const output = {
+      format: "embody-build-output-v1",
+      recipe: BUILD_RECIPE_V2.id,
+      nodeVersion: "v24.22.0",
+      appId: "my-app",
+      appVersion: "0.1.0",
+      preflight: { requestOnly: true, durable: true },
+      publishes: [],
+      catalog: {},
+    };
+    expect(BuildOutputSchema.safeParse(output).success).toBe(true);
+    expect(BuildOutputSchema.safeParse({ ...output, recipe: "other" }).success).toBe(false);
+    const manifest = {
+      version: 1,
+      profile: "request-only-v1",
+      recipe: BUILD_RECIPE_V2.id,
+      nodeMajor: 24,
+      appId: "my-app",
+      appVersion: "0.1.0",
+      entrypoint: BUILD_RECIPE_V2.entrypoint,
+      publishes: [],
+      subscriptions: [],
+      workflows: [],
+      catalogDigest: `sha256:${"b".repeat(64)}`,
+    };
+    expect(ArtifactManifestSchema.safeParse(manifest).success).toBe(true);
+    expect(
+      ArtifactManifestSchema.safeParse({ ...manifest, entrypoint: BUILD_RECIPE.entrypoint })
+        .success,
+    ).toBe(false);
+    expect(ArtifactManifestSchema.safeParse({ ...manifest, recipe: BUILD_RECIPE.id }).success).toBe(
+      false,
+    );
+  });
+  it("lets a submission name its recipe, defaulting to v1 and fingerprinting old requests unchanged", () => {
+    const base = {
+      version: 1,
+      workspaceId: "ws_aaaaaaaa",
+      appId: "app_aaaaaaaa",
+      idempotencyKey: "submission_key_01",
+      source: { uploadId: "src_aaaaaaaa", digest: `sha256:${"c".repeat(64)}`, bytes: 10 },
+      expectedGeneration: 0,
+      capabilities: {
+        profile: "request-only-v1",
+        crud: true,
+        boundedActions: true,
+        workflows: false,
+        schedules: false,
+        subscriptions: false,
+        appToAppRpc: false,
+        persistentLocalState: false,
+        genui: false,
+      },
+      secretReferences: [],
+    };
+    const parsed = DeploymentSubmissionSchema.safeParse(base);
+    expect(parsed.success).toBe(true);
+    expect(parsed.success && "recipe" in parsed.data).toBe(false);
+    expect(
+      DeploymentSubmissionSchema.safeParse({ ...base, recipe: BUILD_RECIPE_V2.id }).success,
+    ).toBe(true);
+    expect(DeploymentSubmissionSchema.safeParse({ ...base, recipe: "nope" }).success).toBe(false);
   });
 });

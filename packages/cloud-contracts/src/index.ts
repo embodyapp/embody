@@ -20,7 +20,7 @@ export {
 export * from "./source.js";
 export * from "./build.js";
 export * from "./management.js";
-import { ArtifactManifestSchema } from "./build.js";
+import { ArtifactManifestSchema, BuildRecipeIdSchema } from "./build.js";
 
 const generation = z.number().int().min(0).max(Number.MAX_SAFE_INTEGER);
 const binding = { workspaceId: WorkspaceIdSchema, appId: AppIdSchema };
@@ -89,6 +89,8 @@ export const DeploymentSubmissionSchema = z
     }),
     expectedGeneration: generation,
     capabilities: CapabilitiesSchema,
+    /** Build recipe the app declares (its dependency on `embody`); absent means recipe v1. */
+    recipe: BuildRecipeIdSchema.optional(),
     secretReferences,
   })
   .refine(secretsMatchBinding, "Secret references must be unique and app/workspace bound");

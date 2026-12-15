@@ -73,6 +73,15 @@ function readOAuth(env: NodeJS.ProcessEnv): GatewayOAuthConfig | undefined {
   };
 }
 
+/** GATEWAY_CALLS_PER_MINUTE: the per-workspace call quota; unset keeps the store default (60). */
+function readCallsPerMinute(env: NodeJS.ProcessEnv): number | undefined {
+  const value = env["GATEWAY_CALLS_PER_MINUTE"]?.trim();
+  if (!value) return undefined;
+  if (!/^[1-9][0-9]{0,8}$/.test(value))
+    throw new Error("GATEWAY_CALLS_PER_MINUTE must be a positive whole number");
+  return Number(value);
+}
+
 /** Use the system trust store for the database's TLS certificate (DATABASE_CA_FILE=system). */
 export const SYSTEM_CA = "system";
 
@@ -126,6 +135,7 @@ export function readConfig(env: NodeJS.ProcessEnv = process.env) {
     .parse(env["PORT"] ?? "8080");
   const caFile = databaseCaFile(env, platformUrl);
   const oauth = readOAuth(env);
+  const callsPerMinute = readCallsPerMinute(env);
   return {
     workspaceId,
     signingKey: Buffer.from(secret),
@@ -134,6 +144,7 @@ export function readConfig(env: NodeJS.ProcessEnv = process.env) {
     platformUrl,
     ...(caFile ? { caFile } : {}),
     ...(oauth ? { oauth } : {}),
+    ...(callsPerMinute ? { callsPerMinute } : {}),
   };
 }
 
