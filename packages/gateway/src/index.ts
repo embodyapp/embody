@@ -357,6 +357,22 @@ export interface GatewayRegistryOptions {
   readonly allowedOrigins?: readonly string[];
   readonly credentials: Readonly<Record<string, string>>;
   readonly initial?: readonly RegisteredApp[];
+  /**
+   * Calls a workspace may admit per minute, across every caller and app (durable admission
+   * quota). A positive integer; default {@link DEFAULT_CALLS_PER_MINUTE}.
+   */
+  readonly callsPerMinute?: number;
+}
+
+/** The workspace call quota when `callsPerMinute` is not set. */
+export const DEFAULT_CALLS_PER_MINUTE = 60;
+
+/** Validates `GatewayRegistryOptions.callsPerMinute`; returns the effective limit. */
+export function resolveCallsPerMinute(value: number | undefined): number {
+  if (value === undefined) return DEFAULT_CALLS_PER_MINUTE;
+  if (!Number.isInteger(value) || value < 1)
+    throw new RangeError("callsPerMinute must be a positive integer");
+  return value;
 }
 
 function immutable<T>(value: T): T {

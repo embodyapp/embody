@@ -73,7 +73,7 @@ export async function openPlatformStore(
   connectionString: string,
   caFile?: string,
   /** Without bundled apps: catalog writes accept public endpoints only (HTTPS services). */
-  endpoints: { allowPrivateEndpoints: boolean } = policy,
+  endpoints: { allowPrivateEndpoints: boolean; callsPerMinute?: number } = policy,
 ): Promise<PostgresGatewayStore> {
   const config = platformConfig(connectionString, caFile);
   const check = new pg.Pool({ ...config, max: 1 });
@@ -103,6 +103,7 @@ export async function openPlatformStore(
   return new PostgresGatewayStore(config, {
     credentials: {},
     allowPrivateEndpoints: endpoints.allowPrivateEndpoints,
+    ...(endpoints.callsPerMinute === undefined ? {} : { callsPerMinute: endpoints.callsPerMinute }),
   });
 }
 /** The release log and the catalog cache's probe pool, on the same platform connection. */

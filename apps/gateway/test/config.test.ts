@@ -145,3 +145,17 @@ describe("database CA", () => {
     expect(readConfig({ ...remote, DATABASE_CA_FILE: "system" })).not.toHaveProperty("caFile");
   });
 });
+
+describe("workspace call quota", () => {
+  it("is unset by default so the store applies its 60 a minute", () => {
+    expect(readConfig(base).callsPerMinute).toBeUndefined();
+    expect(readConfig({ ...base, GATEWAY_CALLS_PER_MINUTE: " " }).callsPerMinute).toBeUndefined();
+  });
+  it("reads GATEWAY_CALLS_PER_MINUTE as a positive integer", () => {
+    expect(readConfig({ ...base, GATEWAY_CALLS_PER_MINUTE: "240" }).callsPerMinute).toBe(240);
+    for (const bad of ["0", "-5", "1.5", "many"])
+      expect(() => readConfig({ ...base, GATEWAY_CALLS_PER_MINUTE: bad })).toThrow(
+        "GATEWAY_CALLS_PER_MINUTE",
+      );
+  });
+});

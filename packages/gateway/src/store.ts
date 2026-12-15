@@ -17,7 +17,12 @@ import {
   HOSTED_PROFILE,
   type ScopedGrant,
 } from "@embody/cloud-contracts";
-import { validateRegistration, type Registration, type GatewayRegistryOptions } from "./index.js";
+import {
+  resolveCallsPerMinute,
+  validateRegistration,
+  type Registration,
+  type GatewayRegistryOptions,
+} from "./index.js";
 import { DispatchRateLimitedError, type AuditRecord, type DispatchAdmission } from "./dispatch.js";
 import {
   decideSourceAdmission,
@@ -478,7 +483,7 @@ export class MemoryGatewayStore
     const active = [...this.admissions.values()].filter(
       (a) => a.record.orgId === workspace && a.expires > now,
     ).length;
-    if (quota.count >= 60 || active >= 20)
+    if (quota.count >= this.callsPerMinute || active >= 20)
       throw new DispatchRateLimitedError(Math.max(1, Math.ceil((quota.reset - now) / 1000)));
     quota.count++;
     this.quotas.set(workspace, quota);
@@ -507,7 +512,10 @@ export class MemoryGatewayStore
   public constructor(
     private readonly policy: GatewayRegistryOptions = defaultPolicy,
     private readonly clock: { now(): Date } = { now: () => new Date() },
-  ) {}
+  ) {
+    this.callsPerMinute = resolveCallsPerMinute(policy.callsPerMinute);
+  }
+  private readonly callsPerMinute: number;
   public async createWorkspace(workspaceId: string): Promise<Workspace> {
     id(workspaceId);
     if (this.workspaces.has(workspaceId)) throw new ConflictError("Workspace exists");
@@ -1380,12 +1388,14 @@ export class PostgresGatewayStore
     ManagementStore
 {
   private readonly pool: Pool;
+  private readonly callsPerMinute: number;
   private closing?: Promise<void>;
   /** Accepts a URL, or a pool config for TLS/CA and startup options such as search_path. */
   public constructor(
     connection: string | PoolConfig,
     private readonly policy: GatewayRegistryOptions = defaultPolicy,
   ) {
+    this.callsPerMinute = resolveCallsPerMinute(policy.callsPerMinute);
     this.pool = new Pool({
       max: 5,
       connectionTimeoutMillis: 5000,
@@ -1694,7 +1704,7 @@ export class PostgresGatewayStore
         `SELECT count(*) FROM embody_platform_audit WHERE workspace_id=$1 AND NOT completed AND lease_until>clock_timestamp()`,
         [record.orgId],
       );
-      if (quota.rows[0]!.used >= 60 || Number(active.rows[0]!.count) >= 20)
+      if (quota.rows[0]!.used >= this.callsPerMinute || Number(active.rows[0]!.count) >= 20)
         throw new DispatchRateLimitedError(quota.rows[0]!.retry);
       await client.query(
         `UPDATE embody_platform_quotas SET used=CASE WHEN reset_at<=clock_timestamp() THEN 1 ELSE used+1 END, reset_at=CASE WHEN reset_at<=clock_timestamp() THEN clock_timestamp()+interval '60 seconds' ELSE reset_at END WHERE workspace_id=$1`,
