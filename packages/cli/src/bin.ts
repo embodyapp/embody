@@ -15,6 +15,8 @@ import {
 } from "./index.js";
 import { nearestWorkspace } from "./mcp-config.js";
 import { buildViews, describeBuilt } from "./build.js";
+import { previewView, readFixtures } from "./preview.js";
+import { writeFile } from "node:fs/promises";
 import { loadApp } from "./config.js";
 import { budgetOf, checkApp, formatCheck, type CheckReport } from "./check.js";
 import { workspaceApps } from "./workspace.js";
@@ -190,6 +192,62 @@ async function build(args: readonly string[]): Promise<number> {
   }
 }
 
+/** `embody preview <view>`: renders a view against fixture data on a throwaway database. */
+async function preview(args: readonly string[]): Promise<number> {
+  const usage =
+    "Usage: embody preview <view> [--app <config|dir>] [--fixtures <file>] [--input <json>] [--format text|html|json] [--out <file>]";
+  const values = new Map<string, string>();
+  const positional: string[] = [];
+  for (let index = 0; index < args.length; index += 1) {
+    const arg = args[index]!;
+    if (arg === "--help") {
+      console.error(usage);
+      return 0;
+    }
+    if (arg.startsWith("--")) {
+      const value = args[index + 1];
+      if (!["--app", "--fixtures", "--input", "--format", "--out"].includes(arg) || !value) {
+        console.error(usage);
+        return 2;
+      }
+      values.set(arg, value);
+      index += 1;
+    } else positional.push(arg);
+  }
+  const format = values.get("--format") ?? "text";
+  if (positional.length !== 1 || !["text", "html", "json"].includes(format)) {
+    console.error(usage);
+    return 2;
+  }
+  try {
+    const app = await loadApp(await locateConfig(values.get("--app")));
+    const input = values.has("--input")
+      ? (JSON.parse(values.get("--input")!) as Record<string, unknown>)
+      : undefined;
+    const result = await previewView(app, {
+      view: positional[0]!,
+      fixtures: await readFixtures(app, values.get("--fixtures")),
+      ...(input === undefined ? {} : { input }),
+    });
+    const output =
+      format === "html"
+        ? result.html
+        : format === "json"
+          ? `${JSON.stringify(result.props, null, 2)}\n`
+          : result.text;
+    const out = values.get("--out");
+    if (out === undefined) process.stdout.write(output);
+    else {
+      await writeFile(resolve(out), output);
+      console.log(`Wrote ${out}`);
+    }
+    return 0;
+  } catch (error) {
+    console.error(message(error, "Preview failed"));
+    return 1;
+  }
+}
+
 /** `embody test [config|dir]`: runs the conformance checks generated from declarations. */
 async function test(args: readonly string[]): Promise<number> {
   const verbose = args.includes("--verbose");
@@ -259,6 +317,7 @@ const [command, ...rest] = process.argv.slice(2);
 if (command === "dev") process.exitCode = await dev(rest);
 else if (command === "start") process.exitCode = await start(rest);
 else if (command === "build") process.exitCode = await build(rest);
+else if (command === "preview") process.exitCode = await preview(rest);
 else if (command === "test") process.exitCode = await test(rest);
 else if (command === "check") process.exitCode = await check(rest);
 else if (command === "mcp" && rest[0] !== "setup") process.exitCode = await mcp(rest);
