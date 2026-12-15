@@ -22,7 +22,9 @@ export async function stageRecipe(out) {
     } catch {
       continue;
     }
-    if (!manifest.name?.startsWith("@embody/") || manifest.private) continue;
+    // The recipe serves the @embody scope and the unscoped `embody` umbrella (recipe v2).
+    if (!(manifest.name?.startsWith("@embody/") || manifest.name === "embody") || manifest.private)
+      continue;
     const packed = JSON.parse(
       execFileSync("pnpm", ["pack", "--json", "--pack-destination", framework], {
         cwd: join(root, "packages", dir),
@@ -32,7 +34,7 @@ export async function stageRecipe(out) {
     const record = Array.isArray(packed) ? packed[0] : packed;
     const file = resolve(join(root, "packages", dir), record.filename);
     const bytes = await readFile(file);
-    const name = `${manifest.name.split("/")[1]}-${manifest.version}.tgz`;
+    const name = `${manifest.name.replace(/^@embody\//, "")}-${manifest.version}.tgz`;
     if (resolve(framework, name) !== file) await copyFile(file, join(framework, name));
     // The packument needs the published dependency map (workspace: ranges are rewritten by pack).
     const { execFileSync: x } = await import("node:child_process");

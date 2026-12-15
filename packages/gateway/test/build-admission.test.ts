@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { describe, expect, it } from "vitest";
 import { compileManifest, defineWorkflow, definePlugin, z } from "@embody/core";
-import { BUILD_RECIPE, type DeploymentSubmission } from "@embody/cloud-contracts";
+import { BUILD_RECIPE, BUILD_RECIPE_V2, type DeploymentSubmission } from "@embody/cloud-contracts";
 import {
   BUILD_DEADLINE_MS,
   BuildAdmission,
@@ -64,6 +64,10 @@ const durablePlugins = [
   }),
 ];
 interface Honest {
+  /** Recipe the (honest) build ran under; v1 unless stated. */
+  readonly recipe?: string;
+  /** Recipe the prepare step claims, when it differs from the build output's. */
+  readonly preparedRecipe?: string;
   readonly plugins?: typeof requestOnlyPlugins;
   readonly publishes?: string[];
   readonly preflight?: { requestOnly: boolean; durable: boolean };
@@ -77,7 +81,7 @@ function honestBuild(config: BuildConfig, options: Honest = {}): SimulatedBuildR
   const prefix = config.artifacts.objects.location.replace(/^gs:\/\/[^/]+\//, "");
   const output: Record<string, unknown> = {
     format: "embody-build-output-v1",
-    recipe: BUILD_RECIPE.id,
+    recipe: options.recipe ?? BUILD_RECIPE.id,
     nodeVersion: "v24.22.0",
     appId: "my-app",
     appVersion: "0.1.0",
@@ -96,7 +100,7 @@ function honestBuild(config: BuildConfig, options: Honest = {}): SimulatedBuildR
     outputs: { [`${prefix}manifest.json`]: manifest, [`${prefix}sbom.json`]: sbom },
     stepOutputs: [
       JSON.stringify({
-        recipe: BUILD_RECIPE.id,
+        recipe: options.preparedRecipe ?? options.recipe ?? BUILD_RECIPE.id,
         sourceDigest: source,
         treeDigest: pin("tree"),
         lockfileDigest: pin("lock"),
@@ -1165,5 +1169,87 @@ describe("M12 hardening of M11 admission (provenance fields, N3, abandon)", () =
     const found = await f.admission.abandon(unrecorded!);
     expect(found).toMatchObject({ state: "rejected", error: "CANCELLED" });
     expect((await f.provider.get(created)).status).toBe("CANCELLED");
+  });
+});
+
+describe("recipe v2 (embody umbrella package, embody start)", () => {
+  const input = {
+    workspaceId: "ws_build00001",
+    appId: "app_build00001",
+    deploymentId: "dep_build00001",
+    artifactId: "art_build00001",
+    sourceDigest: pin("source"),
+    sourceBytes: 100,
+    sourceUrl: "https://storage.googleapis.com/b/o?X-Goog-Signature=abc",
+  };
+  it("leaves the v1 plan byte-identical and plans v2 with its own recipe and image command", () => {
+    const v1 = planBuild(recipe, input);
+    expect(planBuild(recipe, { ...input, recipe: BUILD_RECIPE.id }).configDigest).toBe(
+      v1.configDigest,
+    );
+    expect(JSON.stringify(v1.config.steps)).not.toContain("EMBODY_RECIPE");
+    expect(assembleScript()).toContain('CMD ["node", "dist/src/index.js"]');
+
+    const v2 = planBuild(recipe, { ...input, recipe: BUILD_RECIPE_V2.id });
+    expect(v2.configDigest).not.toBe(v1.configDigest);
+    expect(v2.config.steps[0]!.env).toContain(`EMBODY_RECIPE=${BUILD_RECIPE_V2.id}`);
+    const script = assembleScript(BUILD_RECIPE_V2.id);
+    expect(script).toContain('CMD ["node", "node_modules/embody/bin/embody.js", "start"]');
+    expect(script).not.toContain("dist/src/index.js");
+    expect(script).toContain(`org.embody.recipe=${BUILD_RECIPE_V2.id}`);
+  });
+  it("admits an honest v2 build and records the recipe and its entrypoint", async () => {
+    const f = await fixture((c) => honestBuild(c, { recipe: BUILD_RECIPE_V2.id }));
+    const submission = { ...f.submission(), recipe: BUILD_RECIPE_V2.id } as DeploymentSubmission;
+    const started = await f.admission.start({
+      submission,
+      deploymentId: "dep_build00001",
+      attempt: 1,
+    });
+    expect(started.recipe).toBe(BUILD_RECIPE_V2.id);
+    f.provider.completeAll();
+    const settled = await f.admission.settle(started, submission);
+    expect(settled.state).toBe("admitted");
+    expect(settled.manifest).toMatchObject({
+      recipe: BUILD_RECIPE_V2.id,
+      entrypoint: "embody start",
+      nodeMajor: 24,
+    });
+  });
+  it("rejects a build that ran under a different recipe than the submission declared", async () => {
+    const v1Output = await fixture((c) => honestBuild(c, { recipe: BUILD_RECIPE.id }));
+    const submission = {
+      ...v1Output.submission(),
+      recipe: BUILD_RECIPE_V2.id,
+    } as DeploymentSubmission;
+    const started = await v1Output.admission.start({
+      submission,
+      deploymentId: "dep_build00001",
+      attempt: 1,
+    });
+    v1Output.provider.completeAll();
+    expect((await v1Output.admission.settle(started, submission)).error).toBe("PROVENANCE_INVALID");
+
+    // The sandbox (untrusted) claims v1 although the trusted step prepared v2.
+    const claimed = await fixture((c) =>
+      honestBuild(c, {
+        preparedRecipe: BUILD_RECIPE_V2.id,
+        mutate: (o) => (o["recipe"] = BUILD_RECIPE.id),
+      }),
+    );
+    const second = { ...claimed.submission(), recipe: BUILD_RECIPE_V2.id } as DeploymentSubmission;
+    const started2 = await claimed.admission.start({
+      submission: second,
+      deploymentId: "dep_build00001",
+      attempt: 1,
+    });
+    claimed.provider.completeAll();
+    expect((await claimed.admission.settle(started2, second)).error).toBe("MANIFEST_INVALID");
+  });
+  it("treats a submission without a recipe as v1", async () => {
+    const f = await fixture();
+    const record = await buildOnce(f);
+    expect(record.recipe).toBe(BUILD_RECIPE.id);
+    expect(record.manifest?.entrypoint).toBe("dist/src/index.js");
   });
 });

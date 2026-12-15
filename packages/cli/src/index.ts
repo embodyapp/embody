@@ -60,7 +60,7 @@ import { runSourceCommand } from "./source.js";
 import { EXIT, USAGE as MANAGE_USAGE, runManageCommand } from "./manage.js";
 import { joinUrl as gatewayUrl, resolveTarget, TargetError } from "./target.js";
 
-export { EXIT, hostedCapabilities } from "./manage.js";
+export { EXIT, hostedCapabilities, hostedRecipe } from "./manage.js";
 export { resolveTarget, type GatewayTarget } from "./target.js";
 export interface CliIo {
   readonly stdin: NodeJS.ReadableStream;

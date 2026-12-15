@@ -2,6 +2,7 @@ import { randomBytes } from "node:crypto";
 import { z } from "@embody/core";
 import {
   BUILD_RECIPE,
+  BUILD_RECIPE_V2,
   DeploymentTransitionSchema,
   HOSTED_PROFILE,
   ReleaseManifestSchema,
@@ -1055,6 +1056,7 @@ export function releaseManifest(
  */
 export const RECIPE_SCHEMA_VERSIONS: Readonly<Record<string, number>> = Object.freeze({
   [BUILD_RECIPE.id]: BUILD_RECIPE.storageSchemaVersion,
+  [BUILD_RECIPE_V2.id]: BUILD_RECIPE_V2.storageSchemaVersion,
 });
 /** Storage schema an artifact's framework needs, or undefined for an unknown recipe. */
 export function recipeSchemaVersion(recipe: string): number | undefined {

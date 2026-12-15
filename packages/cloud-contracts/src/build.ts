@@ -56,6 +56,36 @@ export const BUILD_RECIPE = Object.freeze({
   blockingSeverities: Object.freeze(["critical"] as const),
 });
 
+/**
+ * Recipe v2: the app depends on the `embody` umbrella package and has no `src/index.ts`. The
+ * image runs `embody start` against the app's TypeScript config (Node 24 strips the types), so
+ * the build only bundles views. Everything else (sandbox, limits, admission) is v1's; a recipe
+ * is a new ID, never an edit, so artifacts built with v1 stay deployable and rollback targets.
+ */
+export const BUILD_RECIPE_V2 = Object.freeze({
+  ...BUILD_RECIPE,
+  id: "embody-node24-pnpm-v2",
+  /** Config the sandbox loads with the CLI's own loader; evaluated nowhere else. */
+  configOutput: "embody.config.ts",
+  /** Image command, recorded in the manifest; the platform fixes the actual `CMD`. */
+  entrypoint: "embody start",
+  /** The unscoped umbrella package, served from the recipe's bundled packages like the scope. */
+  umbrellaPackage: "embody",
+});
+
+export const BUILD_RECIPES = Object.freeze({
+  [BUILD_RECIPE.id]: BUILD_RECIPE,
+  [BUILD_RECIPE_V2.id]: BUILD_RECIPE_V2,
+});
+export type BuildRecipeId = typeof BUILD_RECIPE.id | typeof BUILD_RECIPE_V2.id;
+export const BuildRecipeIdSchema = z.enum([BUILD_RECIPE.id, BUILD_RECIPE_V2.id]);
+/** The recipe with this ID, or `undefined` for one this platform does not know. */
+export function buildRecipeById(
+  id: string,
+): typeof BUILD_RECIPE | typeof BUILD_RECIPE_V2 | undefined {
+  return Object.hasOwn(BUILD_RECIPES, id) ? BUILD_RECIPES[id as BuildRecipeId] : undefined;
+}
+
 export const HOSTED_PROFILES = Object.freeze(["request-only-v1", "durable-v1"] as const);
 export type HostedProfile = (typeof HOSTED_PROFILES)[number];
 
@@ -78,7 +108,7 @@ export const EventNameSchema = target;
  */
 export const BuildOutputSchema = z.strictObject({
   format: z.literal("embody-build-output-v1"),
-  recipe: z.literal(BUILD_RECIPE.id),
+  recipe: BuildRecipeIdSchema,
   nodeVersion: z.string().regex(/^v24\.\d{1,3}\.\d{1,3}$/),
   appId: z.string().regex(/^[a-z][a-z0-9-]{0,62}$/),
   appVersion: semver,
@@ -108,16 +138,20 @@ export const ArtifactManifestSchema = z
   .strictObject({
     version: z.literal(1),
     profile: z.enum(HOSTED_PROFILES),
-    recipe: z.literal(BUILD_RECIPE.id),
+    recipe: BuildRecipeIdSchema,
     nodeMajor: z.literal(BUILD_RECIPE.nodeMajor),
     appId: z.string().regex(/^[a-z][a-z0-9-]{0,62}$/),
     appVersion: semver,
-    entrypoint: z.literal(BUILD_RECIPE.entrypoint),
+    entrypoint: z.enum([BUILD_RECIPE.entrypoint, BUILD_RECIPE_V2.entrypoint]),
     publishes: z.array(EventNameSchema).max(200),
     subscriptions: z.array(EventNameSchema).max(200),
     workflows: z.array(WorkflowDefinitionSchema).max(100),
     catalogDigest: DigestSchema,
   })
+  .refine(
+    (m) => buildRecipeById(m.recipe)?.entrypoint === m.entrypoint,
+    "The entrypoint belongs to the recipe",
+  )
   .refine(
     (m) =>
       m.profile === "durable-v1" ||
@@ -225,6 +259,8 @@ export interface LockedPackage {
   readonly integrity: string;
 }
 export interface BuildInputs {
+  /** The recipe the app's dependencies select. */
+  readonly recipe: BuildRecipeId;
   readonly packageJsonDigest: string;
   readonly lockfileDigest: string;
   readonly packages: readonly LockedPackage[];
@@ -311,12 +347,18 @@ export function checkBuildInputs(input: {
     }
   }
   const frameworkByName = new Map(input.framework.map((p) => [p.name, p]));
-  for (const required of [
-    `${BUILD_RECIPE.frameworkScope}/core`,
-    `${BUILD_RECIPE.frameworkScope}/host`,
-  ])
-    if (!isRecord(pkg.dependencies) || !(required in pkg.dependencies))
-      reject("UNSUPPORTED_RUNTIME", `dependencies must include ${required}`);
+  // The umbrella package selects recipe v2; v1 apps depend on core and host directly.
+  const recipe =
+    isRecord(pkg.dependencies) && BUILD_RECIPE_V2.umbrellaPackage in pkg.dependencies
+      ? BUILD_RECIPE_V2
+      : BUILD_RECIPE;
+  const required =
+    recipe === BUILD_RECIPE_V2
+      ? [BUILD_RECIPE_V2.umbrellaPackage]
+      : [`${BUILD_RECIPE.frameworkScope}/core`, `${BUILD_RECIPE.frameworkScope}/host`];
+  for (const name of required)
+    if (!isRecord(pkg.dependencies) || !(name in pkg.dependencies))
+      reject("UNSUPPORTED_RUNTIME", `dependencies must include ${name}`);
 
   if (input.lockfile === undefined) return reject("LOCKFILE_REJECTED", "pnpm-lock.yaml missing");
   if (Buffer.byteLength(input.lockfile) > BUILD_RECIPE.maxLockfileBytes)
@@ -379,7 +421,11 @@ export function checkBuildInputs(input: {
       reject("LOCKFILE_REJECTED", `${key} must resolve from the registry with sha512 integrity`);
     const [, name, version] = match as unknown as [string, string, string];
     const integrity = resolution.integrity as string;
-    if (name.startsWith(`${BUILD_RECIPE.frameworkScope}/`)) {
+    // The umbrella is unscoped, so a registry could serve any package under its name.
+    if (
+      name.startsWith(`${BUILD_RECIPE.frameworkScope}/`) ||
+      name === BUILD_RECIPE_V2.umbrellaPackage
+    ) {
       const bundled = frameworkByName.get(name);
       if (!bundled || bundled.version !== version || bundled.integrity !== integrity)
         reject("UNSUPPORTED_RUNTIME", `${name}@${version} is not the platform framework build`);
@@ -390,6 +436,7 @@ export function checkBuildInputs(input: {
     a.name === b.name ? (a.version < b.version ? -1 : 1) : a.name < b.name ? -1 : 1,
   );
   return {
+    recipe: recipe.id,
     packageJsonDigest: sha(input.packageJson),
     lockfileDigest: sha(input.lockfile),
     packages: locked,
