@@ -166,6 +166,9 @@ importers:
       esbuild:
         specifier: 0.28.2
         version: 0.28.2
+      jose:
+        specifier: ^6.2.13
+        version: 6.2.13
       playwright:
         specifier: 1.58.2
         version: 1.58.2

@@ -27,6 +27,7 @@ Settings come from the environment, merged with a JSON file of the same names (`
 - `GATEWAY_JWT_ISSUER`: the issuer apps verify; `embody-gateway` when unset (local runs only).
 - `DATABASE_CA_FILE`: the database CA, a PEM path or `system`. Required for any non-loopback database; there is no bundled provider certificate.
 - `PORT` (default 8080), `EMBODY_IMAGE_DIGEST` (recorded on releases), `EMBODY_LOCAL_APPS=1` (local tests only: reach catalogued `http://127.0.0.1` apps; refused on Cloud Run).
+- Workspace call quota: `GATEWAY_CALLS_PER_MINUTE` (positive whole number; default 60 calls per workspace per minute, see [docs/mvp/WORKSPACES.md](../../docs/mvp/WORKSPACES.md)).
 - OAuth sign-in for chat clients: `GATEWAY_OAUTH_ISSUER` with `GATEWAY_PUBLIC_URL` (the gateway's origin), optional `GATEWAY_OAUTH_JWKS_URL` and space-separated `GATEWAY_OAUTH_SCOPES`. Off when the issuer is unset. Members: [deploy/members.mjs](./deploy/members.mjs).
 
 Every call to an app is re-signed with that app's own derived key, and remote apps get the gateway's Google ID token (Cloud Run IAM), a 60-second deadline, a circuit breaker and a per-app rate limit. Standalone MCP `GET` streams answer 405 so an idle client cannot pin an instance.

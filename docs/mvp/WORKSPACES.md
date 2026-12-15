@@ -72,6 +72,10 @@ Runtime startup (the MVP platform gateway): `GATEWAY_PROFILE=mvp` (formerly `hos
 
 Shared memory/real PostgreSQL conformance plus separate-process persistence, actual hosted bootstrap, closed-pool fail-closed, SQL privilege negatives, independent connection pools/two gateway instances, real MCP clients and CLI binary prefix regressions implement M04.a–d. Mandatory `pnpm test:gateway-store` and `pnpm test:mvp` reject missing config, empty reports and **any required skip**. See the tracker and dated evidence for executed candidates; source-level tests alone are not completion evidence.
 
+## Workspace call quota
+
+Every call through the gateway (MCP, CLI, REST, OAuth or key) is admitted against a per-workspace quota: at most 60 calls per minute (fixed 60-second window, shared by all callers and apps) and 20 in flight. Over the limit the call fails with `RATE_LIMITED` and a retry delay. Hosted profile: set `GATEWAY_CALLS_PER_MINUTE` to a positive whole number to change the per-minute figure (unset keeps 60; the in-flight cap stays 20). Library users pass `callsPerMinute` in the store's `GatewayRegistryOptions`. The window is stored in the platform database, so every gateway instance shares it.
+
 ## OAuth sign-in and workspace members (P15-07)
 
 Chat clients (Claude, ChatGPT) cannot send a workspace key, so a hosted gateway can also accept OAuth sign-in ([ADR 0006 Amendment 3](../adr/0006-central-mcp-gateway.md)). Workspace keys keep working unchanged and are never sent to the issuer.
