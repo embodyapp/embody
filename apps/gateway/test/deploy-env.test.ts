@@ -76,3 +76,14 @@ it("validates the selected configuration before anything is uploaded", () => {
   // A non-local platform database without its CA is refused before anything is uploaded.
   expect(() => runtimeVariables(required)).toThrow("DATABASE_CA_FILE");
 });
+
+it("uploads the call quota when set and validates it", () => {
+  expect(runtimeVariables({ ...required, ...ca, GATEWAY_CALLS_PER_MINUTE: "240" })).toEqual({
+    ...required,
+    ...ca,
+    GATEWAY_CALLS_PER_MINUTE: "240",
+  });
+  expect(() => runtimeVariables({ ...required, ...ca, GATEWAY_CALLS_PER_MINUTE: "0" })).toThrow(
+    "GATEWAY_CALLS_PER_MINUTE",
+  );
+});

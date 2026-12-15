@@ -20,6 +20,7 @@ export const OPTIONAL_RUNTIME_VARIABLES = [
   "GATEWAY_OAUTH_ISSUER",
   "GATEWAY_OAUTH_JWKS_URL",
   "GATEWAY_OAUTH_SCOPES",
+  "GATEWAY_CALLS_PER_MINUTE",
 ] as const;
 
 export function runtimeVariables(env: Record<string, string | undefined>): Record<string, string> {

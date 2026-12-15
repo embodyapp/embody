@@ -36,6 +36,7 @@
     "@modelcontextprotocol/sdk": "1.32.1",
     "@types/node": "^22.20.1",
     "esbuild": "0.28.2",
+    "jose": "^6.2.13",
     "playwright": "1.58.2"
   }
 }

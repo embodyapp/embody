@@ -1,6 +1,17 @@
 # MCP client support
 
-Which MCP clients can connect to an Embody workspace, and how. The hosted workspace gateway implements the sign-in described in [ADR 0006 Amendment 3](../adr/0006-central-mcp-gateway.md); the trial rows below were produced against the sign-in provider trial. One row per client, provider and date tested. Requirements below come from vendor docs read on 2026-12-12 and are not verified until a row says so.
+Which MCP clients can connect to an Embody workspace, and how. The hosted workspace gateway implements the sign-in described in [ADR 0006 Amendment 3](../adr/0006-central-mcp-gateway.md); the trial rows below were produced against the sign-in provider trial. One row per client, provider and date tested. Requirements below come from vendor docs read on 2026-12-12 and are not verified until the status table says so.
+
+## Verification status
+
+| Client | Sign-in verified live | Date | Notes |
+|---|---|---|---|
+| Claude web (claude.ai) | Yes | 2026-12-14 | Demo gateway with WorkOS AuthKit, CIMD client `https://claude.ai/oauth/mcp-oauth-client-metadata`, sign-in and tool use through the connector. claude.ai sends `server/discover` before `initialize`. |
+| Claude desktop and mobile | Not tested | n/a | Expected to share connectors with claude.ai. |
+| Claude Code | Yes | 2026-12-15 | Claude Code 2.1.347 on the demo gateway with no header: `claude mcp add --transport http`, then `/mcp` Authenticate; tools listed and called. The first attempt reported "rejected on reconnect" (gateway logged 401s); restarting Claude Code and authenticating again worked. Cause not confirmed. The workspace key header also still works. |
+| Claude cloud routines | Not yet verified | n/a | Cannot sign in interactively; key header or account connectors. |
+| ChatGPT | Not yet verified | n/a | See [Connect Embody to ChatGPT](./connect-embody-to-chatgpt.md). |
+| MCP Inspector | Not tested against the gateway | n/a | Needs DCR. |
 
 ## Expected client requirements (unverified)
 
@@ -17,6 +28,7 @@ Which MCP clients can connect to an Embody workspace, and how. The hosted worksp
 |---|---|---|---|---|---|---|---|---|
 | 2026-12-12 | Embody probe client (`scripts/spikes/mcp-oauth/probe-client.mjs`, DCR, loopback) | WorkOS AuthKit (staging) | DCR, public client, PKCE S256 | `<server>/w/ws_trial00003` (per workspace, matched by the `<server>/w/*` wildcard) | Only `openid profile email offline_access`; custom scopes not set up | Yes; refreshed token keeps the same `aud` | Not tested yet | Pass |
 | 2026-12-12 | claude.ai web (custom connector, user agent `Claude-User`) | WorkOS AuthKit (staging) | **CIMD**: client ID `https://claude.ai/oauth/mcp-oauth-client-metadata`, no DCR call | `<server>/w/ws_trial00001` | `openid profile email offline_access` | Not tested yet (5-minute tokens) | Not tested yet | Pass: connect, `tools/list`, `whoami` call |
+| 2026-12-14 | claude.ai web (custom connector) | WorkOS AuthKit (demo gateway) | CIMD | `<gateway>/w/<workspace>` | Gateway intersects member grants with OAuth scopes `apps:read`, `apps:call` | Not recorded | Membership read per request | Pass: connector works end to end |
 
 ## Provider findings
 
@@ -34,8 +46,7 @@ The gateway answers the MCP `server/discover` request (sent by claude.ai before 
 
 ## Connecting a chat client
 
-1. A workspace admin adds you by email (`node scripts/workspace-members.mjs add ...`, see [Workspaces](../mvp/WORKSPACES.md#oauth-sign-in-and-workspace-members-p15-07)) and tells you your workspace's MCP URL: `https://<gateway>/w/<workspace>/mcp`.
-2. **Claude (web, desktop, mobile):** Settings, Connectors, add a custom connector, paste the MCP URL, and sign in with the email you were invited with. Claude registers itself with the sign-in provider; you do not need a client ID.
-3. **ChatGPT:** add a custom MCP connector with the same URL and sign in the same way.
-4. The first sign-in links your account to the invitation (the email must be verified at the provider). If you see "You are signed in but not a member of this workspace", ask an admin to add the email shown.
-5. Removing a member takes effect on the next request. Header-capable clients (Claude Code, CLI, CI) keep using a workspace key.
+- People: [Connect Embody to Claude](./connect-embody-to-claude.md) and [Connect Embody to ChatGPT](./connect-embody-to-chatgpt.md).
+- Admins: [Add people to a workspace](./add-people-to-a-workspace.md).
+
+Header-capable clients (Claude Code, CLI, CI) can keep using a workspace key. Removing a member takes effect on the next request.

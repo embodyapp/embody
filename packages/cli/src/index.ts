@@ -27,6 +27,22 @@ export {
   type LoadedApp,
 } from "./config.js";
 export { startApp, START_SQLITE_PATH } from "./start.js";
+export {
+  GENERATED_DOCKERFILE_MARKER,
+  generateDockerfile,
+  writeDockerfile,
+  type DockerfileOptions,
+  type WrittenDockerfile,
+} from "./dockerfile.js";
+export {
+  FIXTURE_FILES,
+  previewHtml,
+  previewView,
+  previewableViews,
+  readFixtures,
+  type Fixtures,
+  type PreviewResult,
+} from "./preview.js";
 export { buildViews, viewBundles, type BuiltView } from "./build.js";
 export {
   budgetOf,
